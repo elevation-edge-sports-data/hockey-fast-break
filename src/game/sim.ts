@@ -5324,7 +5324,7 @@ function steerBreakawayDeke(s: Skater, attack: number, mouth: number, distMouth:
   const drive = distMouth < 5.5 ? 0.4 : 6.2;
   const tx = mouth - attack * Math.max(2.4, distMouth - drive);
   const tz = Math.max(-3.2, Math.min(3.2, s.z * 0.2 + cut * (distMouth < 6 ? 2.15 : 1.55)));
-  return carrierPush(s, attack, tx, tz, 0.98, true);
+  return carrierPush(s, attack, tx, tz, 0.98, false);
 }
 
 /**
@@ -5585,7 +5585,7 @@ function thinkCarrier(s: Skater): CarrierWish {
     wx: dx / dist + rep.x * 0.55,
     wz: dz / dist + rep.z * 0.55,
     mag,
-    burst: distMouth > 16 && pressure > 4 && (s.side !== "away" || cpuMul("off") > 0.42),
+    burst: distMouth > 3 && (s.side !== "away" || cpuMul("off") > 0.42),
   };
 }
 
@@ -9425,6 +9425,23 @@ function selectedRailChaser(): number {
 }
 
 /**
+ * Same-side teammates who may skate this board pass.
+ * The named receiver is included when the puck has not gone past him.
+ * So is any other teammate with a playable rail meet. This does not pick a winner.
+ * selectedRailChaser remains the single priority id.
+ */
+function sameSideRailMate(s: Skater): boolean {
+  if (s.kind === "goalie" || s.id === world.userId) return false;
+  if (!canReachBoardRail(s) || !boardPassLoose()) return false;
+  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
+  if (!passer || passer.side !== s.side || passer.id === s.id) return false;
+  const samples = boardRailSamples();
+  if (!samples || railPuckGonePast(s, samples)) return false;
+  if (world.lastPassTo === s.id) return true;
+  return earliestRailMeetT(s, samples) !== null;
+}
+
+/**
  * True when this goalie meets the rail sooner than every other skater.
  * A tie stays in the crease. The clock is railCoverTime, same as the skater chase.
  */
@@ -9591,16 +9608,17 @@ function boardPuckAtMyX(s: Skater): { tx: number; tz: number } | null {
 }
 
 /**
- * Board-rail spot for the one selected chaser.
- * Everyone else keeps the support, stack, rush, or defensive spot already chosen.
- * A skater the puck has gone past is not selected, so this returns null and
- * the normal spot stands.
+ * Board-rail spot for the priority chaser and for every same-side teammate
+ * who can still meet the rail. A skater the puck has gone past still gets
+ * null, and the normal spot stands.
+ * The priority id remains selectedRailChaser: named lastPassTo, then the
+ * carom receiver, then the soonest meet.
  */
 function caromBoardReceive(s: Skater): { tx: number; tz: number } | null {
   if (s.kind === "goalie" || s.id === world.userId) return null;
   // An ice pass near the glass is not a receive. Rim distance or a real bank first.
   if (!boardPassLoose()) return null;
-  if (s.id !== selectedRailChaser()) return null;
+  if (s.id !== selectedRailChaser() && !sameSideRailMate(s)) return null;
   const along = boardPuckAtMyX(s);
   if (along) return along;
   const rim = rimOutletMeet(s);
@@ -10705,7 +10723,7 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
   const dz = c.tz - s.z;
   const dist = Math.hypot(dx, dz) || 1;
   let mag = dist < 0.85 ? 0 : dist < 1.7 ? 0.22 : dist < 2.8 ? 0.48 : 0.92;
-  let burst = !weHave && rank === 0 && dist > 10 && s.kind !== "defense";
+  let burst = false;
   if (wrapDeep) {
     mag = Math.max(mag, dist < 1.1 ? 0.42 : 0.96);
     if (dist > 5.5) burst = true;
@@ -10750,7 +10768,6 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     const dPuck = Math.hypot(s.x - puck.x, s.z - puck.z);
     if (puck.y < 0.72 && dPuck < 5.2) {
       mag = Math.max(mag, dPuck < 1.35 ? 0.82 : 0.98);
-      burst = dPuck > 2.1 && Math.hypot(puck.vx, puck.vz) < 5;
     }
   }
   if (s.side === "home" && s.id !== world.userId) {
@@ -10796,7 +10813,6 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     const src = holder && openEnd !== 0 ? holder : puck;
     const dPuck = Math.hypot(s.x - src.x, s.z - src.z);
     mag = dPuck < 1.15 ? 0.72 : 1;
-    burst = dPuck > 2.2;
   }
   if (userPress === "on" && holder) {
     s.yaw = turnToward(s.yaw, holder.x - s.x, holder.z - s.z, 11, 0.016);
@@ -10823,31 +10839,25 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
   if (stickChase) {
     const dPuck = Math.hypot(s.x - puck.x, s.z - puck.z);
     mag = dPuck < 0.9 ? 0.78 : 1;
-    burst = dPuck > 1.5;
   }
   if (passToMe && !retrieving) {
     mag = dist < 0.45 ? 0 : dist < 1.15 ? 0.55 : 1;
-    burst = dist > 1.4;
   }
   if (oneTimerMeet && !passToMe && !retrieving) {
     mag = dist < 0.45 ? 0 : dist < 1.15 ? 0.55 : 1;
-    burst = dist > 1.4;
   }
   if (matePuckChase && !retrieving) {
     const dPuck = Math.hypot(s.x - puck.x, s.z - puck.z);
     const pace = Math.min(1, s.side === "away" ? cpuMul("def") : userMul("def"));
     mag = (dPuck < 0.35 ? 0.15 : 1) * pace;
-    burst = dPuck > 2.2;
     s.yaw = turnToward(s.yaw, puck.x - s.x, puck.z - s.z, 8, 0.016);
   }
   if (loosePassChase && !retrieving) {
     mag = dist < 0.45 ? 0.15 : dist < 1.2 ? 0.62 : 1;
-    burst = dist > 1.5;
     s.yaw = turnToward(s.yaw, puck.x - s.x, puck.z - s.z, 8, 0.016);
   }
   if (pointReceive && !retrieving) {
     mag = dist < 0.4 ? 0.42 : dist < 1.25 ? 0.7 : 1;
-    burst = dist > 1.5;
   }
   if (breakoutHold) {
     if (dist < 1.35) {
@@ -14948,8 +14958,7 @@ function launchPass(
     const sp = Math.hypot(scaled.vx, scaled.vz) || 1;
     const dirx = scaled.vx / sp;
     const dirz = scaled.vz / sp;
-    const full = sauceNow >= 0.999;
-    const grav = full ? SAUCE_GRAV : 12;
+    const grav = 12;
     const from = passOrigin(s);
     const hit = rayBoard(from.x, from.z, dirx, dirz, 80);
     const aim = sauceAim ?? inferSauceAim(s, dirx, dirz);
@@ -14964,7 +14973,7 @@ function launchPass(
     useVy = sauceShape.vy;
   }
   if (m < 1) passSpeedCutFor = world.time;
-  const flightGrav = saucer && sauceCharge >= 0.999 ? SAUCE_GRAV : 12;
+  const flightGrav = 12;
   const lvy = sauceShape
     ? useVy * m
     : holdCpuReleaseInRink(s, scaled.vx * m, scaled.vz * m, useVy * m, flightGrav);
@@ -16464,9 +16473,18 @@ function stepBoardGlide(dt: number): void {
     const sample = sampleHeightProfile(heightProfile, heightProfile.age);
     if (sample.y <= PUCK_Y) {
       puck.y = PUCK_Y;
-      puck.vy = 0;
-      const keep = sauceLandCharge >= 0 ? 1 - sauceLandCharge * SAUCE_LAND_KEEP_LOSS : 1;
-      seatGlassRide(ride.dir, ride.speed * keep);
+      puck.vy = sample.vy;
+      if (sauceLandCharge >= 0) {
+        const charge = sauceLandCharge;
+        let rest = 0.32;
+        const impact = Math.abs(puck.vy);
+        if (impact < 0.9) rest *= 0.65;
+        if (puck.vy < 0) puck.vy *= -rest;
+        if (Math.abs(puck.vy) < 0) puck.vy = 0;
+      } else {
+        puck.vy = 0;
+      }
+      seatGlassRide(ride.dir, ride.speed);
       heightProfile = null;
       sauceLandCharge = -1;
       sauceFlatNext = false;
@@ -18350,7 +18368,7 @@ function receiverShoulderY(mate: Skater): number {
 
 /** Puck height when a saucer aimed at `receiveY` has traveled `dist`. */
 function saucerArrivalY(dist: number, speed: number, sauce: number, receiveY: number): number {
-  const grav = sauce >= 0.999 ? SAUCE_GRAV : 12;
+  const grav = 12;
   const travel = Math.max(0.55, dist);
   const sp = Math.max(8, speed);
   const want = Math.min(sauceNetY(sauce), receiveY);
@@ -21487,7 +21505,7 @@ function containPuckBoards(puck: Puck): boolean {
   // A saucer has to come down inside the rink.
   if (!sauceMayLeave && useGame.getState().shotKind === "saucer" && puck.vy > 0) {
     const top = wallTop(hit.nx, hit.nz, hit.x, hit.z);
-    const g = sauceLandCharge >= 0.999 ? SAUCE_GRAV : 12;
+    const g = 12;
     const room = top - 0.35 - puck.y;
     puck.vy = room <= 0 ? 0 : Math.min(puck.vy, Math.sqrt(2 * g * room));
   }
@@ -26276,44 +26294,30 @@ function stepPuck(dt: number): void {
       puck.vy = sample.vy;
     } else {
       puck.y += puck.vy * dt;
-      const sauceGrav = sauceLandCharge >= 0.999 ? SAUCE_GRAV : 12;
+      const sauceGrav = 12;
       puck.vy -= sauceGrav * dt;
     }
     if (puck.y <= PUCK_Y) {
       const hitIce = prevY > PUCK_Y;
       puck.y = PUCK_Y;
-      if (world.reboundSoft) {
+      if (hitIce && sauceLandCharge >= 0) {
+        const charge = sauceLandCharge;
+        let rest = 0.32;
+        const impact = Math.abs(puck.vy);
+        if (impact < 0.9) rest *= 0.65;
+        if (puck.vy < 0) puck.vy *= -rest;
+        if (Math.abs(puck.vy) < 0) puck.vy = 0;
+        sauceLandCharge = -1;
+        heightProfile = null;
+        sauceFlatNext = false;
+      } else if (world.reboundSoft) {
         if (puck.vy < 0) puck.vy *= -0.06;
         if (Math.abs(puck.vy) < 0.55) puck.vy = 0;
         puck.vx *= 0.62;
         puck.vz *= 0.62;
       } else {
-        if (puck.vy < 0) puck.vy *= -0.28;
-        if (Math.abs(puck.vy) < 0.4) puck.vy = 0;
-      }
-      // First ice hit of a saucer. Keep sheds horizontal speed either way.
-      // A partial charge sticks. A full charge keeps this one bounce, then sticks.
-      if (hitIce && sauceLandCharge >= 0) {
-        const leftRink = resolveRink(puck.x, puck.z, 0.02).hit;
-        if (leftRink) {
-          puck.vy = 0;
-          sauceFlatNext = false;
-          sauceLandCharge = -1;
-          heightProfile = null;
-        } else {
-          const keep = 1 - sauceLandCharge * SAUCE_LAND_KEEP_LOSS;
-          puck.vx *= keep;
-          puck.vz *= keep;
-          if (sauceLandCharge < 0.999) {
-            puck.vy = 0;
-            sauceFlatNext = false;
-          } else if (puck.vy > 0) sauceFlatNext = true;
-          sauceLandCharge = -1;
-          heightProfile = null;
-        }
-      } else if (hitIce && sauceFlatNext) {
-        puck.vy = 0;
-        sauceFlatNext = false;
+        if (puck.vy < 0) puck.vy *= -0.32;
+        if (Math.abs(puck.vy) < 0) puck.vy = 0;
       }
     }
     const damp = Math.exp((world.reboundSoft ? -1.85 : -puckDrag()) * dt);
@@ -32288,7 +32292,7 @@ function stepPlay(dt: number, act: Actions): void {
       if (offsideCarry) {
         if (world.faceoffA && !act.aDown && !act.aTap && !act.aHoldRel && !act.aEdge) world.faceoffA = false;
         const aReady = !world.faceoffA;
-        if (aReady && act.bEdge && (act.aDown || act.aHoldRel || act.aTap)) {
+        if (aReady && act.bEdge && (act.aDown || act.aHoldRel || act.aTap || act.viewDown)) {
           passChargeCancel = true;
           sauceFall = 0;
         }
@@ -32304,7 +32308,7 @@ function stepPlay(dt: number, act: Actions): void {
           fireUserChargedPass(act, user, aim.mx, aim.my, false);
           passedThis = true;
         }
-        if (!act.aDown) passChargeCancel = false;
+        if (!act.aDown && !act.viewDown) passChargeCancel = false;
         if (!passedThis && !world.windupCancel && act.xTap && world.time - world.lastShoot > 0.25) {
           doShot(user, aim.mx, aim.my, false, world.shotWindupT);
         }
@@ -32656,7 +32660,7 @@ function stepPlay(dt: number, act: Actions): void {
   const aReady = !world.faceoffA;
   const canChargePass = aReady && (hasPuck || (goalieHas && user.kind !== "goalie"));
   // B while A is down latches a cancel. Releasing A after that must not pass.
-  if (!periodEndLive() && canChargePass && act.bEdge && (act.aDown || act.aHoldRel || act.aTap)) {
+  if (!periodEndLive() && canChargePass && act.bEdge && (act.aDown || act.aHoldRel || act.aTap || act.viewDown)) {
     passChargeCancel = true;
     sauceFall = 0;
   }
@@ -32900,7 +32904,7 @@ function stepPlay(dt: number, act: Actions): void {
     if (cpuAttacking()) world.whiffUntil = world.time + 4.5;
   }
 
-  if (!act.aDown) passChargeCancel = false;
+  if (!act.aDown && !act.viewDown) passChargeCancel = false;
 
   const commitStick = shotAim(act);
   trackWindupCommit(user, commitStick.mx, commitStick.my);

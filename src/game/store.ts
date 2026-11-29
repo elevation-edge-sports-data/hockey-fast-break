@@ -241,11 +241,11 @@ type GameUi = {
   ignoreAutoFind: boolean;
   /** Aimed passes snap onto a teammate in the cone. The pause button is Snap Pass. */
   passLock: boolean;
-  /** Length-clear loft stays under the far crossbar. Off leaves that vy alone. */
+  /** Length-clear loft stays under the far crossbar. Fixed off, so that vy is left alone. */
   capLengthClearVy: boolean;
-  /** A wide length lob dies short of the far goal line. Off keeps its coast. */
+  /** A wide length lob dies short of the far goal line. Fixed off, so the coast is kept. */
   holdLobInFront: boolean;
-  /** A saucer crest stays under the glass on its aim. Off keeps the uncapped peak. */
+  /** A saucer crest stays under the glass on its aim. Fixed off, so the peak stays uncapped. */
   sauceBoardClamp: boolean;
   offsides: boolean;
   gameSpeed: number;
@@ -334,9 +334,6 @@ type GameUi = {
   setInstantReplay: (v: boolean) => void;
   setIgnoreAutoFind: (v: boolean) => void;
   setPassLock: (v: boolean) => void;
-  setCapLengthClearVy: (v: boolean) => void;
-  setHoldLobInFront: (v: boolean) => void;
-  setSauceBoardClamp: (v: boolean) => void;
   setOffsides: (v: boolean) => void;
   setGameSpeed: (n: number) => void;
   setFriction: (n: number) => void;
@@ -1058,9 +1055,9 @@ export const useGame = create<GameUi>((set, get) => ({
   instantReplay: loadFlag("hfb-instant-replay", true),
   ignoreAutoFind: loadFlag("hfb-ignore-auto-find", false),
   passLock: loadFlag("hfb-pass-lock", true),
-  capLengthClearVy: loadFlag("hfb-cap-length-clear-vy", true),
-  holdLobInFront: loadFlag("hfb-hold-lob-in-front", true),
-  sauceBoardClamp: loadFlag("hfb-sauce-board-clamp", true),
+  capLengthClearVy: false,
+  holdLobInFront: false,
+  sauceBoardClamp: false,
   offsides: false,
   gameSpeed: loadSlider(GAME_SPEED_KEY, GAME_SPEED_MIN, GAME_SPEED_MAX, GAME_SPEED_DEFAULT),
   friction: loadSlider(FRICTION_KEY, FRICTION_MIN, FRICTION_MAX, FRICTION_DEFAULT),
@@ -1366,18 +1363,6 @@ export const useGame = create<GameUi>((set, get) => ({
   setPassLock: (v) => {
     saveFlag("hfb-pass-lock", v);
     set({ passLock: v });
-  },
-  setCapLengthClearVy: (v) => {
-    saveFlag("hfb-cap-length-clear-vy", v);
-    set({ capLengthClearVy: v });
-  },
-  setHoldLobInFront: (v) => {
-    saveFlag("hfb-hold-lob-in-front", v);
-    set({ holdLobInFront: v });
-  },
-  setSauceBoardClamp: (v) => {
-    saveFlag("hfb-sauce-board-clamp", v);
-    set({ sauceBoardClamp: v });
   },
   setOffsides: (v) => {
     saveFlag("hfb-offsides", v);

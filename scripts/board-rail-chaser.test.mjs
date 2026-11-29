@@ -1,6 +1,6 @@
 /**
- * One skater meets a board rail. The others keep their spots.
- * A skater the puck has gone past is not held on the glass.
+ * Same-side teammates who can still meet a board rail leave for it.
+ * Opposite side, a skater the puck has gone past, the user, and the goalie stay.
  */
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -115,21 +115,33 @@ function boardPuck(x, z, vx, vz) {
   p.vy = 0;
 }
 
-test("only the soonest skater leaves his spot for a board rail", () => {
+test("same-side teammates with a playable meet leave for a board rail", () => {
   boardPuck(-16, -12.6, -10, 0.4);
-  const near = byKind("home", "defense")[0];
-  const farHome = byKind("home", "winger")[0];
-  const farAway = byKind("away", "winger")[0];
-  place(near, -22, -7);
-  place(farHome, -8, 2);
-  place(farAway, -6, -1);
-  const nearZ = near.z;
-  const homeZ = farHome.z;
-  const awayZ = farAway.z;
-  for (let i = 0; i < 30; i++) stepSim(DT);
-  assert.ok(near.z < nearZ - 1.2, `nearest did not close on the rail (${nearZ.toFixed(1)} -> ${near.z.toFixed(1)})`);
-  assert.ok(farHome.z > -6, `home winger left for the glass (z ${homeZ.toFixed(1)} -> ${farHome.z.toFixed(1)})`);
-  assert.ok(farAway.z > -6, `away winger left for the glass (z ${awayZ.toFixed(1)} -> ${farAway.z.toFixed(1)})`);
+  const named = byKind("away", "defense")[1];
+  const mate = byKind("away", "winger")[1];
+  const opposite = byKind("home", "defense")[0];
+  const passed = byKind("away", "winger")[0];
+  const user = world.skaters[world.userId];
+  const goalie = byKind("home", "goalie")[0];
+  world.lastPassTo = named.id;
+  place(named, -22, -7);
+  place(mate, -20, -5);
+  place(opposite, -21, -6);
+  place(passed, -6, -1);
+  place(user, -19, 4);
+  const namedZ = named.z;
+  const mateZ = mate.z;
+  const oppZ = opposite.z;
+  const passedZ = passed.z;
+  const userAt = { x: user.x, z: user.z };
+  const goalieAt = { x: goalie.x, z: goalie.z };
+  for (let i = 0; i < 48; i++) stepSim(DT);
+  assert.ok(named.z < namedZ - 1.2, `named receiver did not close on the rail (${namedZ.toFixed(1)} -> ${named.z.toFixed(1)})`);
+  assert.ok(mate.z < mateZ - 1.2, `same-side teammate did not close on the rail (${mateZ.toFixed(1)} -> ${mate.z.toFixed(1)})`);
+  assert.ok(opposite.z > oppZ - 1.2, `opposite defenseman left for the glass (${oppZ.toFixed(1)} -> ${opposite.z.toFixed(1)})`);
+  assert.ok(passed.z > passedZ - 1.2, `skater past the puck left for the glass (${passedZ.toFixed(1)} -> ${passed.z.toFixed(1)})`);
+  assert.ok(Math.hypot(user.x - userAt.x, user.z - userAt.z) < 0.35, `user moved (${user.x.toFixed(2)}, ${user.z.toFixed(2)})`);
+  assert.ok(Math.hypot(goalie.x - goalieAt.x, goalie.z - goalieAt.z) < 0.75, `goalie moved (${goalie.x.toFixed(2)}, ${goalie.z.toFixed(2)})`);
 });
 
 test("home LW meets the corner when that is the first spot he can reach", () => {

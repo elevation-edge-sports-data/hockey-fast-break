@@ -296,9 +296,6 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
   ui.setHomeKit(0);
   ui.setAwayKit(2);
   ui.setFriction(0.2);
-  ui.setCapLengthClearVy(false);
-  ui.setHoldLobInFront(true);
-  ui.setSauceBoardClamp(false);
   ui.setShowRefs(false);
   ui.setInstantReplay(false);
   ui.setUserOffense(1.2);
@@ -354,7 +351,7 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     assert.equal(settings.iceDrag, 0.85);
     assert.deepEqual(settings.clamps, {
       capLengthClearVy: false,
-      holdLobInFront: true,
+      holdLobInFront: false,
       sauceBoardClamp: false,
     });
     assert.equal(settings.showRefs, false);
@@ -412,7 +409,6 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     assert.equal(parsed[0].original.players.length, full[0].original.players.length);
 
     ui.setFriction(0.9);
-    ui.setCapLengthClearVy(true);
     ui.setShowRefs(true);
     ui.setInstantReplay(true);
     ui.setHomeKit(4);
@@ -435,7 +431,6 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     stopPauseReplay();
     ui.setPaused(false);
     ui.setFriction(0.8);
-    ui.setCapLengthClearVy(true);
     world.faceoff = false;
     world.faceoffPhase = "live";
     world.stoppage = false;
@@ -453,7 +448,7 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     const tail = exportReplayRange();
     assert.ok(tail.length > 1);
     assert.equal(tail[0].settings.friction, 0.8);
-    assert.equal(tail[0].settings.clamps.capLengthClearVy, true);
+    assert.equal(tail[0].settings.clamps.capLengthClearVy, false);
     assert.equal(tail[0].settings.kits.home.id, 4);
     assert.equal(
       tail.slice(1).some((frame) => Object.prototype.hasOwnProperty.call(frame, "settings")),

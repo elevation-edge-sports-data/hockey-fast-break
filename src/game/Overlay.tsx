@@ -217,7 +217,6 @@ function AimCompass() {
     <button
       type="button"
       className="aim-compass"
-      title={dir === "down" ? "Shot left and right swapped — click for normal" : "Normal shot aim — click to swap left and right"}
       aria-label={dir === "down" ? "Down aim, left and right swapped, click to restore" : "Up aim, click to swap left and right"}
       onClick={(e) => {
         e.preventDefault();
@@ -676,14 +675,19 @@ function ClockSetup() {
   const paused = useGame((s) => s.paused);
   const draft = usePauseDraft();
   const clockMode = playing && paused && draft ? draft.clockMode : storeMode;
+  // Title screen: the first click on a mode previews it. A second click on that same mode starts.
+  // While playing, including pause, a click still starts.
+  const modeHandlers = (mode: PlayMode) => ({
+    onClick: () => {
+      const ui = useGame.getState();
+      if (ui.playing || ui.clockMode === mode) chooseMode(mode);
+      else previewPausedMode(mode);
+    },
+  });
   return (
     <div className="clock-setup">
       <div className="clock-col">
-        <button
-          type="button"
-          className={clockMode === "drill" ? "is-on" : ""}
-          onClick={() => chooseMode("drill")}
-        >
+        <button type="button" className={clockMode === "drill" ? "is-on" : ""} {...modeHandlers("drill")}>
           Drill
         </button>
         {clockMode === "drill" ? (
@@ -694,22 +698,13 @@ function ClockSetup() {
         ) : null}
       </div>
       <div className="clock-col">
-        <button
-          type="button"
-          className={clockMode === "practice" ? "is-on" : ""}
-          onClick={() => chooseMode("practice")}
-        >
+        <button type="button" className={clockMode === "practice" ? "is-on" : ""} {...modeHandlers("practice")}>
           Practice
         </button>
         {clockMode === "practice" ? <p className="clock-untimed">Untimed</p> : null}
       </div>
       <div className="clock-col">
-        <button
-          type="button"
-          className={clockMode === "scrimmage" ? "is-on" : ""}
-          title="Knock down the other team's targets. Goalies are optional."
-          onClick={() => chooseMode("scrimmage")}
-        >
+        <button type="button" className={clockMode === "scrimmage" ? "is-on" : ""} {...modeHandlers("scrimmage")}>
           Scrimmage
         </button>
         {clockMode === "scrimmage" ? (
@@ -721,11 +716,7 @@ function ClockSetup() {
         ) : null}
       </div>
       <div className="clock-col">
-        <button
-          type="button"
-          className={clockMode === "roller" ? "is-on" : ""}
-          onClick={() => chooseMode("roller")}
-        >
+        <button type="button" className={clockMode === "roller" ? "is-on" : ""} {...modeHandlers("roller")}>
           Roller
         </button>
         {clockMode === "roller" ? (
@@ -739,11 +730,7 @@ function ClockSetup() {
         ) : null}
       </div>
       <div className="clock-col">
-        <button
-          type="button"
-          className={clockMode === "game" ? "is-on" : ""}
-          onClick={() => chooseMode("game")}
-        >
+        <button type="button" className={clockMode === "game" ? "is-on" : ""} {...modeHandlers("game")}>
           Game
         </button>
         {clockMode === "game" ? (
@@ -757,11 +744,7 @@ function ClockSetup() {
         ) : null}
       </div>
       <div className="clock-col">
-        <button
-          type="button"
-          className={clockMode === "shootout" ? "is-on" : ""}
-          onClick={() => chooseMode("shootout")}
-        >
+        <button type="button" className={clockMode === "shootout" ? "is-on" : ""} {...modeHandlers("shootout")}>
           Shootout
         </button>
         {clockMode === "shootout" ? <ShootoutRoundsPick /> : null}
@@ -872,12 +855,6 @@ function MainMenus() {
   const setIgnoreAutoFind = useGame((s) => s.setIgnoreAutoFind);
   const passLock = useGame((s) => s.passLock);
   const setPassLock = useGame((s) => s.setPassLock);
-  const capLengthClearVy = useGame((s) => s.capLengthClearVy);
-  const setCapLengthClearVy = useGame((s) => s.setCapLengthClearVy);
-  const holdLobInFront = useGame((s) => s.holdLobInFront);
-  const setHoldLobInFront = useGame((s) => s.setHoldLobInFront);
-  const sauceBoardClamp = useGame((s) => s.sauceBoardClamp);
-  const setSauceBoardClamp = useGame((s) => s.setSauceBoardClamp);
   const camMode = useGame((s) => s.camMode);
   const setCamMode = useGame((s) => s.setCamMode);
   const arenaLook = useGame((s) => s.arenaLook);
@@ -1265,11 +1242,6 @@ function MainMenus() {
               <button
                 type="button"
                 className={powerPlay ? `is-on${chaos ? " is-locked" : ""}` : ""}
-                title={
-                  chaos
-                    ? "Forced on while Chaos is on"
-                    : "Scored-on team gets a player out of the box on the next faceoff"
-                }
                 aria-pressed={powerPlay}
                 disabled={chaos}
                 onClick={() => setPowerPlay(!powerPlay)}
@@ -1279,7 +1251,6 @@ function MainMenus() {
               <button
                 type="button"
                 className={chaos ? "is-on" : ""}
-                title="Turns Power Play on. Scored-on team keeps gaining a skater each goal, up to 11. Turning Chaos off turns Power Play off"
                 aria-pressed={chaos}
                 onClick={() => {
                   // setChaos(true) forces Power Play on. setChaos(false) turns Power Play off.
@@ -1293,7 +1264,6 @@ function MainMenus() {
                 className={showRefs ? "is-on" : ""}
                 aria-pressed={showRefs}
                 onClick={() => setShowRefs(!showRefs)}
-                title="Show or hide the referees on the ice"
               >
                 Refs
               </button>
@@ -1324,7 +1294,6 @@ function MainMenus() {
               <button
                 type="button"
                 className={instantReplay ? "is-on" : ""}
-                title="After a goal, replay the shot three times. A skips ahead. X skips to the faceoff."
                 aria-pressed={instantReplay}
                 onClick={() => setInstantReplay(!instantReplay)}
               >
@@ -1333,7 +1302,6 @@ function MainMenus() {
               <button
                 type="button"
                 className={!ignoreAutoFind ? "is-on" : ""}
-                title="On sends the pass toward a teammate. Off aims where you point and does not pick one."
                 aria-pressed={!ignoreAutoFind}
                 onClick={() => setIgnoreAutoFind(!ignoreAutoFind)}
               >
@@ -1342,38 +1310,10 @@ function MainMenus() {
               <button
                 type="button"
                 className={passLock ? "is-on" : ""}
-                title="Snap a pass onto a teammate near your aim. Off keeps that exact angle."
                 aria-pressed={passLock}
                 onClick={() => setPassLock(!passLock)}
               >
                 Pass Snap
-              </button>
-              <button
-                type="button"
-                className={capLengthClearVy ? "is-on" : ""}
-                title="On keeps a length clear under the far crossbar."
-                aria-pressed={capLengthClearVy}
-                onClick={() => setCapLengthClearVy(!capLengthClearVy)}
-              >
-                capLengthClearVy
-              </button>
-              <button
-                type="button"
-                className={holdLobInFront ? "is-on" : ""}
-                title="On stops a wide lob from coasting past the far goal line."
-                aria-pressed={holdLobInFront}
-                onClick={() => setHoldLobInFront(!holdLobInFront)}
-              >
-                holdLobInFront
-              </button>
-              <button
-                type="button"
-                className={sauceBoardClamp ? "is-on" : ""}
-                title="On holds a saucer under the glass along its aim."
-                aria-pressed={sauceBoardClamp}
-                onClick={() => setSauceBoardClamp(!sauceBoardClamp)}
-              >
-                sauce board clamp
               </button>
             </>
           ) : null}
@@ -1383,7 +1323,6 @@ function MainMenus() {
                 key={c.id}
                 type="button"
                 className={camMode === c.id ? "is-on" : ""}
-                title={c.blurb}
                 onClick={() => {
                   setCamMode(c.id);
                   const ui = useGame.getState();
@@ -2208,10 +2147,6 @@ export function Overlay() {
               </button>
             </div>
             <section className="pause-new" aria-label="Skate">
-              <p>
-                <b>Skate</b>
-                <span>Pick a setup to start</span>
-              </p>
               <ClockSetup />
               <div className="btn-row cam-adjust-btns">
                 <button

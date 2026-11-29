@@ -962,7 +962,6 @@ test("a glass ride that stays on the boards holds a pass-scaled plateau", () => 
 });
 
 test("a full glass ride uses the same crest as an open-ice sauce", () => {
-  useGame.getState().setSauceBoardClamp(true);
   const ride = glassPeakHold(1.5, 1, 0);
   assert.equal(useGame.getState().shotKind, "saucer");
   assert.ok(ride.peak > 1.9 && ride.peak < 2.25, `glass crest ${ride.peak.toFixed(2)}`);
@@ -2093,27 +2092,14 @@ test("a cpu goalie behind the end line glasses when nobody is open", () => {
   }
 });
 
-test("clamp toggles default on, persist, and off skips that clamp", () => {
+test("length and board clamps stay off", () => {
   const ui = useGame.getState();
-  assert.equal(ui.capLengthClearVy, true);
-  assert.equal(ui.holdLobInFront, true);
-  assert.equal(ui.sauceBoardClamp, true);
-  ui.setCapLengthClearVy(false);
-  ui.setHoldLobInFront(false);
-  ui.setSauceBoardClamp(false);
-  assert.equal(localStorage.getItem("hfb-cap-length-clear-vy"), "0");
-  assert.equal(localStorage.getItem("hfb-hold-lob-in-front"), "0");
-  assert.equal(localStorage.getItem("hfb-sauce-board-clamp"), "0");
-  ui.setCapLengthClearVy(true);
-  ui.setHoldLobInFront(true);
-  ui.setSauceBoardClamp(true);
-  assert.equal(localStorage.getItem("hfb-cap-length-clear-vy"), "1");
-  assert.equal(localStorage.getItem("hfb-hold-lob-in-front"), "1");
-  assert.equal(localStorage.getItem("hfb-sauce-board-clamp"), "1");
+  assert.equal(ui.capLengthClearVy, false);
+  assert.equal(ui.holdLobInFront, false);
+  assert.equal(ui.sauceBoardClamp, false);
 
-  function ozPeak(clamp) {
+  function ozPeak() {
     fresh();
-    useGame.getState().setSauceBoardClamp(clamp);
     parkGoalie();
     settleUser();
     parkOthers();
@@ -2148,18 +2134,15 @@ test("clamp toggles default on, persist, and off skips that clamp", () => {
     }
     return peak;
   }
-  const capped = ozPeak(true);
-  const open = ozPeak(false);
+  const open = ozPeak();
   assert.ok(open > 1.9 && open < 2.25, `board sauce crest ${open.toFixed(2)}`);
-  assert.ok(Math.abs(open - capped) < 0.08, `sauce board clamp off ${open.toFixed(2)} on ${capped.toFixed(2)}`);
 
-  function lengthFlight(cap) {
+  function lengthFlight() {
     fresh();
     const ui = useGame.getState();
     ui.setClockMode("game");
     ui.setHomeLineup({ g: 1, d: 2, o: 3 });
     ui.setAwayLineup({ g: 1, d: 2, o: 3 });
-    ui.setCapLengthClearVy(cap);
     resetWorld();
     world.homeAttack = 1;
     resetWorld({ keepScore: true });
@@ -2231,14 +2214,8 @@ test("clamp toggles default on, persist, and off skips that clamp", () => {
       Math.random = real;
     }
   }
-  const low = lengthFlight(true);
-  const high = lengthFlight(false);
-  assert.equal(high.vy, low.vy, `capLengthClearVy off ${high.vy.toFixed(2)} on ${low.vy.toFixed(2)}`);
-  assert.ok(high.vy > 2 && low.vy > 2, `length vy off ${high.vy.toFixed(2)} on ${low.vy.toFixed(2)}`);
-  assert.ok(high.peak < 3 && low.peak < 3, `peak off ${high.peak.toFixed(2)} on ${low.peak.toFixed(2)}`);
-  assert.ok(high.iceBefore && low.iceBefore, "full-charge length shot stays on the ice before the far goal line");
-
-  useGame.getState().setCapLengthClearVy(true);
-  useGame.getState().setHoldLobInFront(true);
-  useGame.getState().setSauceBoardClamp(true);
+  const high = lengthFlight();
+  assert.ok(high.vy > 2, `length vy ${high.vy.toFixed(2)}`);
+  assert.ok(high.peak < 3, `peak ${high.peak.toFixed(2)}`);
+  assert.ok(high.iceBefore, "full-charge length shot stays on the ice before the far goal line");
 });
