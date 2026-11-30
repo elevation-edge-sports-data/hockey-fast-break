@@ -55,6 +55,7 @@ const {
   goaliePlayPuckPose,
   goalieShotSave,
   goalieZKind,
+  shotTopCornerHand,
   beginPauseReplay,
   stopPauseReplay,
   seekReplay,
@@ -72,7 +73,7 @@ const {
 const poses = await server.ssrLoadModule("/src/game/poseOverrideInfer.ts");
 const { inferNamedPose } = poses;
 const formLib = await server.ssrLoadModule("/src/game/formationLibrary.ts");
-const { mountFormation } = formLib;
+const { mountFormation, parseFormationJson } = formLib;
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const { setInjectedKeys } = input;
 const { useGame } = store;
@@ -830,6 +831,93 @@ test("a downloaded goalie windup keeps the play-puck pose", () => {
     assert.equal(goaliePlayPuckPose(shown), null);
   } finally {
     if (release) release();
+    if (world.replay) stopPauseReplay();
+    setInjectedKeys([]);
+    useGame.getState().setPaused(false);
+  }
+});
+
+test("a recorded frame stores each goalie's pose decision", () => {
+  useGame.setState({ playing: true, paused: false, offsides: false });
+  useGame.getState().setClockMode("game");
+  resetWorld();
+  world.faceoff = false;
+  world.faceoffPhase = "live";
+  world.stoppage = false;
+  world.whistle = null;
+  setInjectedKeys([]);
+  for (let i = 0; i < 24; i++) stepSim(1 / 60);
+  const goalies = world.skaters.filter((s) => s.kind === "goalie");
+  assert.equal(goalies.length, 2);
+  const live = new Map(
+    goalies.map((s) => {
+      const pose = inferNamedPose(s, s.id);
+      const shotTopCornerHandNow = shotTopCornerHand(s);
+      const ironDefensePoseNow = ironDefensePose(s);
+      return [
+        s.id,
+        {
+          goalieShotSave: goalieShotSave(s),
+          goalieButterflyPose: goalieButterflyPose(s),
+          shotTopCornerHand: shotTopCornerHandNow,
+          ironDefensePose: ironDefensePoseNow,
+          goalieZKind: goalieZKind(s),
+          coverPose: s.coverPose,
+          pose,
+        },
+      ];
+    }),
+  );
+  useGame.getState().setPaused(true);
+  try {
+    assert.equal(beginPauseReplay(), true);
+    world.replayPlaying = false;
+    seekReplay(1);
+    markReplayRange();
+    seekReplay(0);
+    markReplayRange();
+    const range = exportReplayRange();
+    assert.ok(range && range.length > 1);
+    const frame = range[range.length - 1];
+    const parsed = parseFormationJson(JSON.stringify(range));
+    assert.ok(Array.isArray(parsed));
+    const parsedFrame = parsed[parsed.length - 1];
+    for (const side of [frame.original, frame.adjusted]) {
+      const rows = side.players.filter((p) => p.kind === "goalie");
+      assert.equal(rows.length, 2);
+      for (const row of rows) {
+        const d = row.goalieDecision;
+        const expect = live.get(row.id);
+        assert.ok(d, `goalie ${row.id} has no decision snapshot`);
+        assert.ok(expect);
+        assert.equal(typeof d.goalieShotSave, "boolean");
+        assert.equal(d.goalieShotSave, expect.goalieShotSave);
+        assert.equal(typeof d.goalieButterflyPose, "boolean");
+        assert.equal(d.goalieButterflyPose, expect.goalieButterflyPose);
+        assert.equal(typeof d.goalieCompactButterfly, "boolean");
+        assert.equal(d.shotAimsTopCorner, d.shotTopCornerHand !== null);
+        assert.equal(d.shotTopCornerHand, expect.shotTopCornerHand);
+        assert.equal(d.ironDefensePose, expect.ironDefensePose);
+        if (d.ironDefensePose === null) assert.equal(d.ironThreat, null);
+        else {
+          assert.ok(d.ironThreat);
+          assert.ok(d.ironThreat.kind === "bar" || d.ironThreat.kind === "post");
+          assert.equal(typeof d.ironThreat.y, "number");
+          assert.equal(typeof d.ironThreat.z, "number");
+        }
+        assert.equal(d.goalieZKind, expect.goalieZKind);
+        assert.equal(d.coverPose, expect.coverPose);
+        assert.equal(typeof d.pose, "string");
+        assert.equal(d.pose, row.pose);
+        assert.equal(d.pose, expect.pose);
+        const kept = parsedFrame.adjusted.players.find((p) => p.id === row.id);
+        assert.deepEqual(kept.goalieDecision, d);
+      }
+      for (const row of side.players) {
+        if (row.kind !== "goalie") assert.equal(row.goalieDecision, undefined);
+      }
+    }
+  } finally {
     if (world.replay) stopPauseReplay();
     setInjectedKeys([]);
     useGame.getState().setPaused(false);

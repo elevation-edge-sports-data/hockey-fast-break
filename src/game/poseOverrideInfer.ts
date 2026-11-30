@@ -22,8 +22,10 @@ import {
   ironDefensePose,
   setGoaliePoseLockHook,
   setReplayPoseSample,
+  shotMeetSample,
   shotTopCornerHand,
   shoulderCheckPose,
+  standingVolume,
   scoredOnGoalieRagePose,
   stridePair,
   world,
@@ -256,6 +258,13 @@ function inferNamedPoseLive(s: Skater, index: number): string | null {
     const playPose = goaliePlayPuckPose(s);
     if (playPose) return playPose;
     if (goaliePokeCheckPose(s)) return "goaliePokeCheck";
+    const meet = shotMeetSample(s);
+    if (meet) {
+      const vol = standingVolume(meet.y, meet.dz);
+      if (vol === "upright") return "goalieUpright";
+      if (vol === "perimeter") return "goaliePerimeter";
+      if (vol === "mid") return "goalieMid";
+    }
     // Cover between 0.08 and 0.35 used to miss every named stance. The mesh
     // then splayed both pads and kinked the goalie blade. That is not a saved pose.
     if (s.coverPose > 0.08 || goalieButterflyPose(s)) return "goalieCover";

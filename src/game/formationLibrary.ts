@@ -1,6 +1,14 @@
 import { lerpAngle } from "./iceMark";
 import { GOAL_LINE_X, RINK_L } from "./rink";
-import { setMountedFormationPoses, strideFromTravel, world, type Skater, type SkaterKind } from "./sim";
+import {
+  setMountedFormationPoses,
+  strideFromTravel,
+  world,
+  type GoalieDecisionSnap,
+  type GoalieZKind,
+  type Skater,
+  type SkaterKind,
+} from "./sim";
 
 export type FormationPlayer = {
   index: number;
@@ -16,12 +24,26 @@ export type FormationPlayer = {
   number?: number;
   /** Named pose sampled in gameplay. Absent on older downloads, which still infer one. */
   pose?: string | null;
+  /** Lateral and longitudinal speed. A zero component is omitted. */
+  vx?: number;
+  vz?: number;
   /** Stride phase in radians. Absent on older downloads. */
   stride?: number;
+  /** Goalie pose predicates. Absent on skaters and on older downloads. */
+  goalieDecision?: GoalieDecisionSnap;
 };
 
 export type FormationSide = {
-  puck: { x: number; z: number; y: number; owner: number | null };
+  puck: {
+    x: number;
+    z: number;
+    y: number;
+    owner: number | null;
+    /** Puck speed. A zero component is omitted. */
+    vx?: number;
+    vy?: number;
+    vz?: number;
+  };
   players: FormationPlayer[];
 };
 
@@ -98,6 +120,66 @@ function optionalNum(v: unknown): number | undefined {
   return n === null ? undefined : n;
 }
 
+/** A missing, non-numeric, or zero speed is omitted. It does not reject the frame. */
+function optionalVelocity(v: unknown): number | undefined {
+  const n = optionalNum(v);
+  return n !== undefined && n !== 0 ? n : undefined;
+}
+
+function optionalIronThreat(v: unknown): GoalieDecisionSnap["ironThreat"] | undefined {
+  if (v === null) return null;
+  if (!v || typeof v !== "object") return undefined;
+  const t = v as Record<string, unknown>;
+  const y = num(t.y);
+  const z = num(t.z);
+  if ((t.kind !== "bar" && t.kind !== "post") || y === null || z === null) return undefined;
+  return { kind: t.kind, y, z };
+}
+
+function optionalZone(v: unknown): GoalieZKind | null | undefined {
+  if (v === null) return null;
+  if (v === "upright" || v === "perimeter" || v === "mid" || v === "butterfly") return v;
+  return undefined;
+}
+
+/** Missing or a bad shape is dropped. A complete snapshot is kept. It does not reject the player. */
+function optionalGoalieDecision(v: unknown): GoalieDecisionSnap | undefined {
+  if (v == null || typeof v !== "object") return undefined;
+  const d = v as Record<string, unknown>;
+  const hand = d.shotTopCornerHand;
+  if (hand !== null && hand !== "blocker" && hand !== "glove") return undefined;
+  const iron = d.ironDefensePose;
+  if (iron !== null && typeof iron !== "string") return undefined;
+  const threat = optionalIronThreat(d.ironThreat);
+  if (threat === undefined) return undefined;
+  const zone = optionalZone(d.goalieZKind);
+  if (zone === undefined) return undefined;
+  const cover = num(d.coverPose);
+  if (cover === null) return undefined;
+  const pose = d.pose === null ? null : typeof d.pose === "string" ? d.pose : undefined;
+  if (pose === undefined) return undefined;
+  if (
+    typeof d.goalieShotSave !== "boolean" ||
+    typeof d.goalieButterflyPose !== "boolean" ||
+    typeof d.goalieCompactButterfly !== "boolean" ||
+    typeof d.shotAimsTopCorner !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    goalieShotSave: d.goalieShotSave,
+    goalieButterflyPose: d.goalieButterflyPose,
+    goalieCompactButterfly: d.goalieCompactButterfly,
+    shotAimsTopCorner: d.shotAimsTopCorner,
+    shotTopCornerHand: hand,
+    ironDefensePose: iron,
+    ironThreat: threat,
+    goalieZKind: zone,
+    coverPose: cover,
+    pose,
+  };
+}
+
 /** Missing is allowed. Null is a recorded frame with no named pose. Anything else rejects the player. */
 function optionalPose(v: unknown): string | null | undefined | false {
   if (v === undefined) return undefined;
@@ -133,6 +215,9 @@ function asPlayer(v: unknown): FormationPlayer | null {
   const jersey = p.number == null ? undefined : num(p.number);
   const pose = optionalPose(p.pose);
   const stride = optionalNum(p.stride);
+  const vx = optionalVelocity(p.vx);
+  const vz = optionalVelocity(p.vz);
+  const goalieDecision = optionalGoalieDecision(p.goalieDecision);
   if (index === null || id === null || x === null || z === null || yaw === null) return null;
   if (side === null || kind === null || jersey === null || pose === false) return null;
   return {
@@ -141,11 +226,14 @@ function asPlayer(v: unknown): FormationPlayer | null {
     x,
     z,
     yaw,
+    ...(vx !== undefined ? { vx } : {}),
+    ...(vz !== undefined ? { vz } : {}),
     ...(side !== undefined ? { side } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(jersey !== undefined ? { number: jersey } : {}),
     ...(pose !== undefined ? { pose } : {}),
     ...(stride !== undefined ? { stride } : {}),
+    ...(goalieDecision ? { goalieDecision } : {}),
   };
 }
 
@@ -161,13 +249,27 @@ function asSide(v: unknown): FormationSide | null {
   if (x === null || z === null || y === null) return null;
   const owner = p.owner === null ? null : num(p.owner);
   if (p.owner !== null && owner === null) return null;
+  const vx = optionalVelocity(p.vx);
+  const vy = optionalVelocity(p.vy);
+  const vz = optionalVelocity(p.vz);
   const players: FormationPlayer[] = [];
   for (const row of s.players) {
     const player = asPlayer(row);
     if (!player) return null;
     players.push(player);
   }
-  return { puck: { x, z, y, owner }, players };
+  return {
+    puck: {
+      x,
+      z,
+      y,
+      owner,
+      ...(vx !== undefined ? { vx } : {}),
+      ...(vy !== undefined ? { vy } : {}),
+      ...(vz !== undefined ? { vz } : {}),
+    },
+    players,
+  };
 }
 
 function asFrame(v: unknown): FormationFrame | null {
@@ -853,6 +955,12 @@ function travelSinceStart(frames: readonly FormationFrame[], id: number, cursor:
   return dist;
 }
 
+/** Speed stays on the frame it was recorded. It switches with the pose, and a zero stays off. */
+function heldVelocity(a: number | undefined, b: number | undefined, t: number): number | undefined {
+  const v = t > 0.5 && b !== undefined ? b : a !== undefined ? a : b;
+  return v !== undefined && v !== 0 ? v : undefined;
+}
+
 function replayStride(
   frames: readonly FormationFrame[],
   p: FormationPlayer,
@@ -892,12 +1000,16 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
     const pose =
       t > 0.5 && q.pose !== undefined ? q.pose : p.pose !== undefined ? p.pose : q.pose;
     const stride = replayStride(frames, p, q, pose, u, t);
+    const vx = heldVelocity(p.vx, q.vx, t);
+    const vz = heldVelocity(p.vz, q.vz, t);
     return {
       index: p.index,
       id: p.id,
       x: lerpNum(p.x, q.x, t),
       z: lerpNum(p.z, q.z, t),
       yaw: lerpAngle(p.yaw, q.yaw, t),
+      ...(vx !== undefined ? { vx } : {}),
+      ...(vz !== undefined ? { vz } : {}),
       ...(side ? { side } : {}),
       ...(kind ? { kind } : {}),
       ...(number !== undefined ? { number } : {}),
@@ -907,6 +1019,9 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
   });
   const ap = a.adjusted.puck;
   const bp = b.adjusted.puck;
+  const puckVx = heldVelocity(ap.vx, bp.vx, t);
+  const puckVy = heldVelocity(ap.vy, bp.vy, t);
+  const puckVz = heldVelocity(ap.vz, bp.vz, t);
   return {
     players,
     puck: {
@@ -914,6 +1029,9 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
       z: lerpNum(ap.z, bp.z, t),
       y: lerpNum(ap.y, bp.y, t),
       owner: ap.owner,
+      ...(puckVx !== undefined ? { vx: puckVx } : {}),
+      ...(puckVy !== undefined ? { vy: puckVy } : {}),
+      ...(puckVz !== undefined ? { vz: puckVz } : {}),
     },
     ...(a.userId !== undefined ? { userId: a.userId } : {}),
     ...(a.controlledId !== undefined ? { controlledId: a.controlledId } : {}),

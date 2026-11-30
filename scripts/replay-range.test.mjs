@@ -94,6 +94,26 @@ function shownFrame() {
   return Math.max(0, Math.floor(world.replayT * 60));
 }
 
+const PUCK_BASE = ["owner", "x", "y", "z"];
+const PUCK_SPEED = ["vx", "vy", "vz"];
+const PLAYER_BASE = ["id", "index", "kind", "number", "side", "x", "yaw", "z"];
+const PLAYER_EXTRA = ["goalieDecision", "pose", "stride", "vx", "vz"];
+
+function assertExportKeys(obj, required, optional) {
+  const keys = Object.keys(obj);
+  for (const key of required) assert.ok(keys.includes(key), `missing ${key}`);
+  const allowed = new Set([...required, ...optional]);
+  for (const key of keys) assert.ok(allowed.has(key), `unexpected ${key}`);
+}
+
+function assertCompactSpeed(obj, names) {
+  for (const name of names) {
+    if (!Object.prototype.hasOwnProperty.call(obj, name)) continue;
+    assert.equal(typeof obj[name], "number");
+    assert.notEqual(obj[name], 0);
+  }
+}
+
 function markFrame(frame, last, maxT) {
   if (frame <= 0) seekReplay(0);
   else if (frame >= last) seekReplay(1);
@@ -149,9 +169,11 @@ test("marks export the inclusive span and leave the scrubber free", () => {
       assert.deepEqual(Object.keys(frame).sort(), keys.sort());
       assert.equal(frame.userId, world.userId);
       assert.ok(frame.original.players.some((p) => p.id === frame.userId));
-      assert.deepEqual(Object.keys(frame.original.puck).sort(), ["owner", "x", "y", "z"]);
+      assertExportKeys(frame.original.puck, PUCK_BASE, PUCK_SPEED);
+      assertCompactSpeed(frame.original.puck, PUCK_SPEED);
       for (const side of [frame.original, frame.adjusted]) {
-        assert.deepEqual(Object.keys(side.players[0]).sort(), ["id", "index", "kind", "number", "side", "x", "yaw", "z"]);
+        assertExportKeys(side.players[0], PLAYER_BASE, PLAYER_EXTRA);
+        assertCompactSpeed(side.players[0], ["vx", "vz"]);
         for (const player of side.players) {
           const live = world.skaters[player.index];
           assert.equal(player.side, live.side);
@@ -216,7 +238,8 @@ test("marks export the inclusive span and leave the scrubber free", () => {
     assert.equal(shot.frame, Math.floor(shotT * 60));
     assert.equal(shot.userId, full[shot.frame].userId);
     assert.deepEqual(Object.keys(shot).sort(), Object.keys(full[0]).sort());
-    assert.deepEqual(Object.keys(shot.adjusted.players[0]).sort(), ["id", "index", "kind", "number", "side", "x", "yaw", "z"]);
+    assertExportKeys(shot.adjusted.players[0], PLAYER_BASE, PLAYER_EXTRA);
+    assertCompactSpeed(shot.adjusted.players[0], ["vx", "vz"]);
     const shotLive = world.skaters[shot.adjusted.players[0].index];
     assert.equal(shot.adjusted.players[0].side, shotLive.side);
     assert.equal(shot.adjusted.players[0].kind, shotLive.kind);
@@ -459,6 +482,78 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     const opening = exportReplayRange();
     assert.equal(opening[0].frame, 0);
     assert.deepEqual(opening[0].settings, settings);
+  } finally {
+    if (replayFrameLocked()) toggleReplayFrameLock();
+    stopPauseReplay();
+    setInjectedKeys([]);
+    useGame.getState().setPaused(false);
+  }
+});
+
+test("a newly recorded frame keeps nonzero velocity and omits zeros", () => {
+  bootReplay();
+  try {
+    stopPauseReplay();
+    const ui = useGame.getState();
+    ui.setPlaying(true);
+    ui.setPaused(false);
+    world.faceoff = false;
+    world.faceoffPhase = "live";
+    world.stoppage = false;
+    world.whistle = null;
+    world.puck.owner = null;
+    world.puck.vx = 18;
+    world.puck.vy = 0;
+    world.puck.vz = -7;
+    world.skaters[0].vx = 6;
+    world.skaters[0].vz = 0;
+    stepSim(DT);
+    const livePuck = { vx: world.puck.vx, vy: world.puck.vy, vz: world.puck.vz };
+    const livePlayers = world.skaters.map((s) => ({ vx: s.vx, vz: s.vz }));
+    ui.setPaused(true);
+    assert.equal(beginPauseReplay(), true);
+    world.replayPlaying = false;
+    seekReplay(1);
+    assert.equal(toggleReplayFrameLock(), true);
+    const shot = exportReplayFrame();
+    const checkPuck = (puck) => {
+      for (const name of PUCK_SPEED) {
+        if (livePuck[name] === 0) assert.equal(name in puck, false, name);
+        else assert.equal(puck[name], livePuck[name]);
+      }
+    };
+    checkPuck(shot.original.puck);
+    checkPuck(shot.adjusted.puck);
+    assert.ok(PUCK_SPEED.some((name) => shot.original.puck[name] === livePuck[name] && livePuck[name] !== 0));
+    for (const side of [shot.original, shot.adjusted]) {
+      for (const player of side.players) {
+        const live = livePlayers[player.index];
+        for (const name of ["vx", "vz"]) {
+          if (live[name] === 0) assert.equal(name in player, false);
+          else assert.equal(player[name], live[name]);
+        }
+      }
+    }
+    const parsed = parseFormationJson(JSON.stringify(shot));
+    assert.notEqual(typeof parsed, "string");
+    checkPuck(parsed[0].original.puck);
+    const zeroed = structuredClone(parsed[0]);
+    for (const side of [zeroed.original, zeroed.adjusted]) {
+      side.puck.vx = 0;
+      side.puck.vy = 0;
+      side.puck.vz = 0;
+      side.players[0].vx = 0;
+      side.players[0].vz = 0;
+    }
+    const dropped = parseFormationJson(JSON.stringify(zeroed));
+    assert.notEqual(typeof dropped, "string");
+    assert.equal("vx" in dropped[0].original.puck, false);
+    assert.equal("vy" in dropped[0].original.puck, false);
+    assert.equal("vz" in dropped[0].original.puck, false);
+    assert.equal("vx" in dropped[0].adjusted.puck, false);
+    assert.equal("vx" in dropped[0].original.players[0], false);
+    assert.equal("vz" in dropped[0].original.players[0], false);
+    assert.equal("vz" in dropped[0].adjusted.players[0], false);
   } finally {
     if (replayFrameLocked()) toggleReplayFrameLock();
     stopPauseReplay();

@@ -574,6 +574,47 @@ function fillLiveShootout() {
   }
 }
 
+/** Same per-frame pin as fillLiveShootout, with the carrier parked on a spot. */
+function pinLiveShootoutAt(frames, x, z) {
+  const so = world.shootout;
+  const shooter = world.skaters[so.shooterId];
+  const side = so.attempts[so.attempts.length - 1].side;
+  const attack = side === "home" ? world.homeAttack : -world.homeAttack;
+  for (let i = 0; i < frames; i++) {
+    for (const s of world.skaters) s.stun = 30;
+    shooter.x = x;
+    shooter.z = z;
+    shooter.vx = 0;
+    shooter.vz = 0;
+    // A test pin must not look like the shooter retreated out of the attempt.
+    const along = shooter.x * attack;
+    if (along < so.backAlong) so.backAlong = along;
+    world.puck.owner = shooter.id;
+    world.puck.x = x;
+    world.puck.z = z;
+    world.puck.y = 0.05;
+    world.puck.vx = 0;
+    world.puck.vz = 0;
+    world.puck.vy = 0;
+    world.lastShoot = -10;
+    world.lastShooter = null;
+    world.lastPass = -10;
+    world.lastPasser = null;
+    world.goalieSaveT = -10;
+    stepSim(DT);
+    if (so.phase !== "live") break;
+  }
+}
+
+function waitForShootoutReplay() {
+  let started = -1;
+  for (let i = 0; i < 150 && started < 0; i++) {
+    stepSim(DT);
+    if (world.replayKind === "goal") started = i;
+  }
+  return started;
+}
+
 function crossShootoutGoal() {
   const so = world.shootout;
   const attempt = so.attempts[so.attempts.length - 1];
@@ -755,6 +796,61 @@ test("a shootout-winning save replays on broadcast, then the series ends", () =>
   assert.equal(useGame.getState().homeScore, 0);
   assert.equal(useGame.getState().awayScore, 1);
   assert.equal(instantReplayModes().length, 0);
+  useGame.getState().setClockMode("game");
+});
+
+function assertReplayOpenedOnThisAttempt() {
+  const started = waitForShootoutReplay();
+  assert.ok(started >= 100 && started <= 140, `replay started on frame ${started}`);
+  assert.deepEqual([...instantReplayModes()], ["broadcast"]);
+  assert.equal(instantReplayCam(), "broadcast");
+  // Prior footage is the sentinel park. This attempt is the center pin.
+  const fromSentinel = Math.hypot(world.puck.x - -18, world.puck.z - 8);
+  assert.ok(fromSentinel > 8, `opened on prior attempt puck ${world.puck.x}, ${world.puck.z}`);
+  assert.ok(Math.hypot(world.puck.x, world.puck.z) < 8, `opened far from this attempt ${world.puck.x}, ${world.puck.z}`);
+}
+
+test("a short shootout goal does not replay the previous attempt", () => {
+  shootoutSheet();
+  pinLiveAttempt("home");
+  pinLiveShootoutAt(120, -18, 8);
+  assert.equal(world.shootout.phase, "live", "sentinel fill ended the attempt");
+  // The next step records this attempt. beginAttempt stamps that same time.
+  world.shootout.startedAt = world.time + DT;
+  world.shootout.backAlong = 0;
+  pinLiveShootoutAt(12, 0, 0);
+  assert.equal(world.shootout.phase, "live", "short attempt ended before the shot");
+  crossShootoutGoal();
+  assert.equal(world.shootout.attempts[world.shootout.attempts.length - 1].result, "goal");
+  assert.equal(world.whistle, "goal");
+  assertReplayOpenedOnThisAttempt();
+  useGame.getState().setClockMode("game");
+});
+
+test("a short series-winning save does not replay the previous attempt", () => {
+  shootoutSheet();
+  const so = world.shootout;
+  so.first = "away";
+  so.attempts = [
+    { side: "away", number: 9, result: "goal" },
+    { side: "home", number: 8, result: "save" },
+    { side: "away", number: 19, result: "goal" },
+    { side: "home", number: 7, result: null },
+  ];
+  pinLiveAttempt("home");
+  pinLiveShootoutAt(120, -18, 8);
+  assert.equal(world.shootout.phase, "live", "sentinel fill ended the attempt");
+  // The next step records this attempt. beginAttempt stamps that same time.
+  so.startedAt = world.time + DT;
+  so.backAlong = 0;
+  pinLiveShootoutAt(12, 0, 0);
+  assert.equal(world.shootout.phase, "live", "short attempt ended before the save");
+  giveKeeperThePuck();
+  assert.equal(so.attempts[3].result, "save");
+  assert.equal(world.whistle, null);
+  assert.deepEqual([...instantReplayModes()], ["broadcast"]);
+  assertReplayOpenedOnThisAttempt();
+  assert.equal(instantReplayCrowdOn(), false);
   useGame.getState().setClockMode("game");
 });
 
