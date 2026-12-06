@@ -1830,6 +1830,8 @@ test("a goalie faces the ice, and X poke-checks outside a shootout", () => {
   setInjectedStart(false);
   assert.ok(g.poke > 0.2, `X did not poke poke=${g.poke} user=${world.userId}`);
   assert.equal(world.puck.owner, null);
+  assert.notEqual(inferNamedPose(g, g.id), "goaliePokeCheck");
+  world.puck.x = g.x + attack * 1.6;
   assert.equal(inferNamedPose(g, g.id), "goaliePokeCheck");
 
   const ui = useGame.getState();
@@ -1862,7 +1864,7 @@ test("a goalie faces the ice, and X poke-checks outside a shootout", () => {
   setInjectedKeys(["KeyF"]);
   step(1);
   setInjectedKeys([]);
-  assert.equal(inferNamedPose(keeper, keeper.id), "goaliePokeCheck");
+  assert.notEqual(inferNamedPose(keeper, keeper.id), "goaliePokeCheck");
   assert.equal(world.puck.owner, null);
   assert.equal(so.phase, "live");
   assert.equal(so.attempts[0].result, null);

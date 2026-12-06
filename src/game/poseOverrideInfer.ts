@@ -8,8 +8,9 @@ import {
   goaliePlaysPuck,
   goaliePlayPuckPose,
   goaliePokeCheckPose,
-  goalieUserPokePose,
   goalieDiveSavePose,
+  goalieDivingStickSaveAllowed,
+  goalieInterceptCreasePose,
   goalieHandSavePose,
   goalieShotSave,
   goalieZKind,
@@ -89,7 +90,8 @@ function behindNetPose(s: Skater): "goalieProtectLeft" | "goalieProtectRight" | 
 
 /**
  * Outside the crease circle on a shot at this net, or a close loose puck
- * moving toward it. Glove side uses the stick dive. Blocker side uses the glove dive.
+ * moving toward it. The stick dive also has to pass goalieDivingStickSaveAllowed.
+ * Blocker side uses the glove dive.
  */
 function desperateDivePose(s: Skater): "goalieDivingStickSave" | "goalieDivingGloveSave" | null {
   const end = defendDir(s.side);
@@ -102,7 +104,10 @@ function desperateDivePose(s: Skater): "goalieDivingStickSave" | "goalieDivingGl
     puck.vx * end > LOOSE_AT_NET;
   if (!goalieShotSave(s) && !loose) return null;
   const blockerDir = attackDir(s.side) > 0 ? 1 : -1;
-  if (s.z * -blockerDir > 0) return "goalieDivingStickSave";
+  if (s.z * -blockerDir > 0) {
+    if (!goalieDivingStickSaveAllowed(s)) return null;
+    return "goalieDivingStickSave";
+  }
   if (s.z * blockerDir > 0) return "goalieDivingGloveSave";
   return null;
 }
@@ -204,7 +209,20 @@ function inferNamedPoseLive(s: Skater, index: number): string | null {
   if (goalie && tumbling(s)) return "goalieGetUp";
   if (!goalie && s.dive > 0.04) return stridePair(s.stride, "dive", "divePoke");
   if (!goalie && rageDraw(s.id)) return "rage1";
-  if (goalie && s.dive > 0.04) return goalieDiveSavePose(s);
+  if (goalie && !tumbling(s) && s.celebrate <= 0.05) {
+    const interceptPose = goalieInterceptCreasePose(s);
+    if (interceptPose) return interceptPose;
+  }
+  // A stick dive that is not a real unreachable shot stays on the crease stance.
+  // Dive is cleared only for that pose read, then put back.
+  let heldDive: number | null = null;
+  if (goalie && s.dive > 0.04) {
+    const divePose = goalieDiveSavePose(s);
+    if (divePose !== "goalieDivingStickSave" || goalieDivingStickSaveAllowed(s)) return divePose;
+    heldDive = s.dive;
+    s.dive = 0;
+  }
+  try {
   if (!goalie) {
     const followPose = shotFollowPose(s);
     if (followPose) return followPose;
@@ -253,8 +271,6 @@ function inferNamedPoseLive(s: Skater, index: number): string | null {
     if (behind) return behind;
     const dive = desperateDivePose(s);
     if (dive) return dive;
-    // X plays this pose with nothing in reach. A loose-puck skate must not cover it.
-    if (goalieUserPokePose(s)) return "goaliePokeCheck";
     const playPose = goaliePlayPuckPose(s);
     if (playPose) return playPose;
     if (goaliePokeCheckPose(s)) return "goaliePokeCheck";
@@ -285,6 +301,9 @@ function inferNamedPoseLive(s: Skater, index: number): string | null {
     return "ready";
   }
   return null;
+  } finally {
+    if (heldDive !== null) s.dive = heldDive;
+  }
 }
 
 setPoseInfer(inferNamedPose);

@@ -3520,6 +3520,62 @@ export function stridePair<T>(stride: number, left: T, right: T): T {
 }
 
 /**
+ * Loose-puck goal line, in meters past the goal line toward the end boards.
+ * A puck this far behind, or farther, is behind-net play and is not clamped.
+ */
+const GOALIE_LOOSE_BEHIND_PUCK = 1;
+/** The goalie may sit this far past the same line while that puck is still in front. */
+const GOALIE_LOOSE_LINE_PAD = 0.2;
+/** Pull toward center ice while the goalie is already past that pad. */
+const GOALIE_LOOSE_LINE_PULL = 2;
+
+/**
+ * Loose puck still in front of this goalie's net.
+ * end +1 defends +GOAL_LINE_X. Behind the line is +x, and the pad is line + 0.2.
+ * end -1 defends -GOAL_LINE_X. Behind the line is -x, and the pad is line - 0.2.
+ * A puck at line - 4 is in front on either end (depth negative). Depth >= 1 turns this off.
+ */
+function goalieLooseLineGate(s: Skater): { end: 1 | -1; limit: number } | null {
+  if (s.kind !== "goalie" || world.puck.owner !== null) return null;
+  const end = goalieOwnEnd(s);
+  const line = end * GOAL_LINE_X;
+  if (!((world.puck.x - line) * end < GOALIE_LOOSE_BEHIND_PUCK)) return null;
+  return { end, limit: line + end * GOALIE_LOOSE_LINE_PAD };
+}
+
+/**
+ * Already past the pad. end +1 forces vx <= -2. end -1 forces vx >= +2,
+ * because vx * end <= -2 points at center ice on both ends.
+ */
+function pullGoalieLooseLine(s: Skater): void {
+  const gate = goalieLooseLineGate(s);
+  if (!gate) return;
+  if ((s.x - gate.limit) * gate.end <= 0) return;
+  if (s.vx * gate.end > -GOALIE_LOOSE_LINE_PULL) s.vx = -GOALIE_LOOSE_LINE_PULL * gate.end;
+}
+
+/**
+ * X after velocity integration, before it is stored.
+ * A new step may land on the pad. A goalie already past it steps with the pull
+ * and is not snapped to the pad.
+ */
+function goalieLooseLineX(s: Skater, dt: number): number {
+  const nextX = s.x + s.vx * dt;
+  const gate = goalieLooseLineGate(s);
+  if (!gate) return nextX;
+  const { end, limit } = gate;
+  if ((s.x - limit) * end > 0) {
+    pullGoalieLooseLine(s);
+    return s.x + s.vx * dt;
+  }
+  if ((nextX - limit) * end > 0) {
+    if (s.vx * end > 0) s.vx -= end * (s.vx * end);
+    return limit;
+  }
+  return nextX;
+}
+
+/**
  * auto deke 1, then auto deke 2, then auto deke 1.
  * The three phases split the deke pose window into equal thirds.
  */
@@ -3551,10 +3607,11 @@ function integrateSkater(
     (s.tumble !== 0 || s.struck > 0.18 || s.stun > 0.08)
   ) {
     decayGoalieDown(s, dt);
-    s.x += s.vx * dt;
+    s.x = goalieLooseLineX(s, dt);
     s.z += s.vz * dt;
     s.vx *= Math.exp(-2.2 * dt);
     s.vz *= Math.exp(-2.2 * dt);
+    pullGoalieLooseLine(s);
     collideSkater(s);
     keepInBowl(s);
     return;
@@ -3597,7 +3654,7 @@ function integrateSkater(
       s.vz *= 6.5 / spDive;
     }
     if (aimed) s.yaw = turnToward(s.yaw, dx, dz, 4, dt);
-    s.x += s.vx * dt;
+    s.x = goalieLooseLineX(s, dt);
     s.z += s.vz * dt;
     collideSkater(s);
     keepOnside(s);
@@ -3615,7 +3672,7 @@ function integrateSkater(
     }
     s.vx *= Math.exp(-6.2 * dt);
     s.vz *= Math.exp(-6.2 * dt);
-    s.x += s.vx * dt;
+    s.x = goalieLooseLineX(s, dt);
     s.z += s.vz * dt;
     collideSkater(s);
     keepOnside(s);
@@ -3634,7 +3691,7 @@ function integrateSkater(
     s.stun = Math.max(0, s.stun - dt);
     s.vx *= Math.exp(-3 * dt);
     s.vz *= Math.exp(-3 * dt);
-    s.x += s.vx * dt;
+    s.x = goalieLooseLineX(s, dt);
     s.z += s.vz * dt;
     collideSkater(s);
     keepOnside(s);
@@ -3723,7 +3780,7 @@ function integrateSkater(
     keepSkillPokeFacing(s);
   }
   stepCheckClose(s, dt);
-  s.x += s.vx * dt;
+  s.x = goalieLooseLineX(s, dt);
   s.z += s.vz * dt;
   collideSkater(s);
   keepOnside(s);
@@ -3864,6 +3921,60 @@ function holdFaceoffGap(forReplay = false): void {
 const GOALIE_SEPARATE_PAD = 1;
 /** Same-team pair. Radii sum to 0.84, so the gap stays about 2.4 m. */
 const DEFENSE_PAIR_PAD = 1.55;
+/** Hip-and-chest gap for two skaters. Inside the 1.5 m user check. Stride skates and a check arm still overlap. */
+const SKATER_SEPARATE_MIN = 1.25;
+
+/**
+ * Board clamp can shove a teammate back inside the gap. Slide that teammate
+ * along the tangent until the center gap holds. The carrier's root stays put.
+ */
+function slideMateOffCarrier(): void {
+  const owner = world.puck.owner;
+  if (owner === null) return;
+  const carrier = world.skaters[owner];
+  if (!carrier || carrier.kind === "goalie") return;
+  for (const mate of world.skaters) {
+    if (mate.id === carrier.id || mate.side !== carrier.side || mate.kind === "goalie") continue;
+    if (heldBody(mate.id) || heldBody(carrier.id)) continue;
+    let dx = mate.x - carrier.x;
+    let dz = mate.z - carrier.z;
+    let dist = Math.hypot(dx, dz);
+    if (dist >= SKATER_SEPARATE_MIN) continue;
+    if (dist < 1e-4) {
+      dx = 0.18;
+      dz = 0.08 * ((mate.id % 2) * 2 - 1);
+      dist = Math.hypot(dx, dz);
+    }
+    const need = Math.sqrt(SKATER_SEPARATE_MIN * SKATER_SEPARATE_MIN - dist * dist);
+    const tx = -dz / dist;
+    const tz = dx / dist;
+    const x0 = mate.x;
+    const z0 = mate.z;
+    const vx0 = mate.vx;
+    const vz0 = mate.vz;
+    let bestX = x0;
+    let bestZ = z0;
+    let bestD = dist;
+    for (const sign of [1, -1]) {
+      mate.x = x0 + tx * need * sign;
+      mate.z = z0 + tz * need * sign;
+      mate.vx = vx0;
+      mate.vz = vz0;
+      collideSkater(mate);
+      const d = Math.hypot(mate.x - carrier.x, mate.z - carrier.z);
+      if (d > bestD) {
+        bestD = d;
+        bestX = mate.x;
+        bestZ = mate.z;
+      }
+    }
+    mate.x = bestX;
+    mate.z = bestZ;
+    mate.vx = vx0;
+    mate.vz = vz0;
+    collideSkater(mate);
+  }
+}
 
 function separateSkaters(): void {
   bowlUserChecks();
@@ -3908,7 +4019,18 @@ function separateSkaters(): void {
             pad = -0.14;
           }
         }
-        const min = A.radius + B.radius + pad;
+        let min = A.radius + B.radius + pad;
+        if (!goalieA && !goalieB) min = Math.max(min, SKATER_SEPARATE_MIN);
+        if (!goalieA && !goalieB && A.side === B.side) {
+          const owner = world.puck.owner;
+          if (owner === A.id) {
+            wA = 0;
+            wB = 1;
+          } else if (owner === B.id) {
+            wB = 0;
+            wA = 1;
+          }
+        }
         if (dist >= min) continue;
         const nx = dx / dist;
         const nz = dz / dist;
@@ -3943,6 +4065,7 @@ function separateSkaters(): void {
     }
   }
   for (const s of arr) collideSkater(s);
+  slideMateOffCarrier();
   collideRefs();
   holdFaceoffGap();
 }
@@ -9836,6 +9959,42 @@ function homeLdGlassMeet(s: Skater): { tx: number; tz: number } | null {
   return finishRailSpot(s, tx, catchZ);
 }
 
+const TEAMMATE_AVOID_RANGE = 3.4;
+const TEAMMATE_AVOID_MAX = 1.8;
+
+/**
+ * Finished formation point, slid off a nearby teammate who has the puck.
+ * Spots outside TEAMMATE_AVOID_RANGE are unchanged. Puck-meet targets are not spots.
+ */
+function blendCarrierAvoidance(
+  s: Skater,
+  tx: number,
+  tz: number,
+  meet: boolean,
+): { tx: number; tz: number } {
+  if (meet || s.kind === "goalie" || s.id === world.userId) return { tx, tz };
+  const owner = world.puck.owner;
+  if (owner === null || owner === s.id) return { tx, tz };
+  const carrier = world.skaters[owner];
+  if (!carrier || carrier.side !== s.side) return { tx, tz };
+  const dx = tx - carrier.x;
+  const dz = tz - carrier.z;
+  const d = Math.hypot(dx, dz);
+  if (d >= TEAMMATE_AVOID_RANGE) return { tx, tz };
+  const push = (1 - d / TEAMMATE_AVOID_RANGE) * TEAMMATE_AVOID_MAX;
+  let ux = 0;
+  let uz = 0;
+  if (d < 0.05) {
+    const side =
+      s.kind === "defense" ? defenseLaneSign(s) || 1 : wingRoleSign(s) || (s.id % 2 === 0 ? 1 : -1);
+    uz = side;
+  } else {
+    ux = dx / d;
+    uz = dz / d;
+  }
+  return { tx: tx + ux * push, tz: tz + uz * push };
+}
+
 function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; burst: boolean } {
   if (decidedShootoutShooter(s)) return { wx: 0, wz: 0, mag: 0, burst: false };
   const bitten = dekeMissWish(s);
@@ -10829,6 +10988,18 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     loosePassChase = false;
     matePuckChase = false;
   }
+  const meet =
+    passToMe ||
+    oneTimerMeet ||
+    pointReceive ||
+    loosePassChase ||
+    matePuckChase ||
+    retrieving ||
+    stickChase ||
+    faceoffDChase;
+  const avoided = blendCarrierAvoidance(s, c.tx, c.tz, meet);
+  c.tx = avoided.tx;
+  c.tz = avoided.tz;
   const dx = c.tx - s.x;
   const dz = c.tz - s.z;
   const dist = Math.hypot(dx, dz) || 1;
@@ -12358,6 +12529,56 @@ function tryGoalieCreasePoke(puck: Puck, prevX: number, prevZ: number, prevY: nu
   return false;
 }
 
+/** How far past this goal line a projected intercept is still worth skating to. */
+const GOALIE_INTERCEPT_LOOK = 2;
+/** Drive only while the puck will meet the goal line inside this window. */
+const GOALIE_INTERCEPT_DRIVE_T = 1.5;
+const GOALIE_INTERCEPT_DRIVE_MIN = 0.1;
+/** Body center just inside the crease, in front of the goal-line plane. */
+const GOALIE_INTERCEPT_INSIDE = 0.45;
+
+/**
+ * Where this loose puck crosses the goalie's goal-line plane.
+ * end +1, line = +GOAL_LINE_X. A puck at line − 6 m with vx = +8 meets it in 0.75 s.
+ * end −1, line = −GOAL_LINE_X. A puck at line + 6 m with vx = −8 meets it in 0.75 s.
+ * z is held inside the crease radius. Null when x-speed is too small or the crossing is outside 0..2 s.
+ */
+function goalieLineIntercept(s: Skater): { x: number; z: number; t: number } | null {
+  if (s.kind !== "goalie") return null;
+  const puck = world.puck;
+  if (Math.abs(puck.vx) < 0.1) return null;
+  const end = goalieOwnEnd(s);
+  const line = end * GOAL_LINE_X;
+  // Still in front of this goal line. end +1: puck.x < line. end −1: puck.x > line.
+  if ((puck.x - line) * end > 0) return null;
+  const t = (line - puck.x) / puck.vx;
+  if (t < 0 || t > GOALIE_INTERCEPT_LOOK) return null;
+  const zRaw = puck.z + puck.vz * t;
+  const half = CREASE_R;
+  const z = Math.max(-half, Math.min(half, zRaw));
+  return { x: line, z, t };
+}
+
+/**
+ * Skate target for a loose puck that meets the crease soon.
+ * x is a small step inside the crease so the body is not planted on the goal line.
+ * The goal-line clamp in integrateSkater still stops a step that would cross behind it.
+ */
+function goalieInterceptDrive(s: Skater): { x: number; z: number } | null {
+  if (world.puck.owner !== null) return null;
+  const hit = goalieLineIntercept(s);
+  if (!hit || hit.t < GOALIE_INTERCEPT_DRIVE_MIN || hit.t > GOALIE_INTERCEPT_DRIVE_T) return null;
+  if (Math.abs(hit.z) > CREASE_R) return null;
+  const end = goalieOwnEnd(s);
+  return { x: hit.x - end * GOALIE_INTERCEPT_INSIDE, z: hit.z };
+}
+
+/** Butterfly in the low slot, otherwise mid. Both keep the stick on the ice. */
+export function goalieInterceptCreasePose(s: Skater): "goalieButterfly" | "goalieMid" | null {
+  if (!goalieInterceptDrive(s)) return null;
+  return puckInHighDanger(s.side) ? "goalieButterfly" : "goalieMid";
+}
+
 const goalieDekeLat = new Set<number>();
 
 /** One lateral offset for this deflected flight, in about ±0.28 m. */
@@ -12374,7 +12595,7 @@ function thinkGoalie(s: Skater, dt: number): void {
     keepInBowl(s);
     return;
   }
-  if (s.dive > 0) {
+  if (s.dive > 0 && !goalieInterceptDrive(s)) {
     const sp = Math.hypot(s.vx, s.vz);
     const dx = sp > 0.2 ? s.vx / sp : 0;
     const dz = sp > 0.2 ? s.vz / sp : 0;
@@ -12415,12 +12636,21 @@ function thinkGoalie(s: Skater, dt: number): void {
 
   if (s.stun > 0.04 || s.struck > 0.18 || s.tumble !== 0) {
     decayGoalieDown(s, dt);
-    s.x += s.vx * dt;
+    s.x = goalieLooseLineX(s, dt);
     s.z += s.vz * dt;
     s.vx *= Math.exp(-2.2 * dt);
     s.vz *= Math.exp(-2.2 * dt);
+    pullGoalieLooseLine(s);
     collideSkater(s);
     keepInBowl(s);
+    return;
+  }
+
+  const intercept = goalieInterceptDrive(s);
+  if (intercept) {
+    s.dive = 0;
+    goalieDiveSave.delete(s.id);
+    skateGoalieTo(s, intercept.x, intercept.z, dt);
     return;
   }
 
@@ -13308,7 +13538,7 @@ export function goalieBlockerHand(s: Skater): { x: number; y: number; z: number 
 const USER_GOALIE_POKE_POSE = 0.34;
 let userGoaliePokePoseUntil = -1;
 
-/** User X. The pose does not wait for a puck or skater inside the stick. */
+/** User X. The named poke-check pose still has to pass goaliePokeCheckPose. */
 function armUserGoaliePokePose(s: Skater): void {
   if (!userControlsGoalie(s) || world.puck.owner === s.id) return;
   userGoaliePokePoseUntil = world.time + USER_GOALIE_POKE_POSE;
@@ -13320,24 +13550,46 @@ export function goalieUserPokePose(s: Skater): boolean {
   return world.time <= userGoaliePokePoseUntil;
 }
 
+/** Loose puck this close, on the ice, may play the poke-check pose. */
+const GOALIE_POKE_CHECK_REACH = 2.5;
+/** Goalie may be this far past his own goal line and still poke-check. */
+const GOALIE_POKE_CHECK_PAST = 0.15;
+/** Diving stick save only while the goalie is at most this far past his own goal line. */
+const GOALIE_DIVE_STICK_PAST = 0.3;
+/** A shot already behind the goalie and inside this ice distance may still be a diving stick save. */
+const GOALIE_DIVE_STICK_CLOSE = 1.2;
+
 /**
- * An opponent has the puck within one goalie stick length of this goalie's blocker hand.
- * A user X press uses the same pose with nobody in reach. Contact stays on the stick length.
+ * Loose puck, close, and the goalie is not behind the goal line.
+ * A carried puck and a shot stay on the crease stance.
+ * end +1: goalie.x <= GOAL_LINE_X + 0.15. end -1: goalie.x >= -GOAL_LINE_X - 0.15.
  */
 export function goaliePokeCheckPose(s: Skater): boolean {
   if (s.kind !== "goalie") return false;
   const pinned = replayPinnedGoalie(s);
   if (pinned) return pinned.poke;
-  if (goalieUserPokePose(s)) return true;
-  const owner = world.puck.owner;
-  if (owner === null) return s.poke > 0.04 && !shotAtThisNet(goalieOwnEnd(s));
-  if (owner === s.id) return false;
-  const foe = world.skaters[owner];
-  if (!foe || foe.side === s.side) return false;
-  const hand = goalieBlockerHand(s);
   const puck = world.puck;
-  const dist = Math.hypot(puck.x - hand.x, puck.y - hand.y, puck.z - hand.z);
-  return dist <= GOALIE_STICK_LEN;
+  if (puck.owner !== null) return false;
+  if (goalieShotSave(s)) return false;
+  if (goalieLineDepth(s) > GOALIE_POKE_CHECK_PAST) return false;
+  return Math.hypot(puck.x - s.x, puck.z - s.z) <= GOALIE_POKE_CHECK_REACH;
+}
+
+/**
+ * A real shot that the goalie can no longer reach in front, or that is already
+ * behind him and inside 1.2 m. Glove dives do not use this.
+ * end +1: goalie.x <= GOAL_LINE_X + 0.30. end -1: goalie.x >= -GOAL_LINE_X - 0.30.
+ */
+export function goalieDivingStickSaveAllowed(s: Skater): boolean {
+  if (s.kind !== "goalie") return false;
+  if (!goalieShotSave(s)) return false;
+  if (goalieLineDepth(s) > GOALIE_DIVE_STICK_PAST) return false;
+  const puck = world.puck;
+  const dist = Math.hypot(puck.x - s.x, puck.z - s.z);
+  const end = goalieOwnEnd(s);
+  const behind = (puck.x - s.x) * end > 0;
+  const pastReach = !goalieReaches(s, puck.x, puck.z);
+  return pastReach || (dist < GOALIE_DIVE_STICK_CLOSE && behind);
 }
 
 /** How long the release pose stays up after the puck leaves. */
@@ -14388,6 +14640,7 @@ function clearShotTrack(): void {
   shotTrack = null;
   shotDeflectAt = -1;
   deflectWhiffStamp = Number.NaN;
+  goalieDeflectInAt = Number.NaN;
 }
 
 function shotOpen(): ShotTrack | null {
@@ -14400,6 +14653,7 @@ function shotOpen(): ShotTrack | null {
 
 function noteShotRelease(): void {
   shotDeflectAt = -1;
+  goalieDeflectInAt = Number.NaN;
   const shooter = world.lastShooter !== null ? world.skaters[world.lastShooter] : null;
   // Goalie passes and clears go through beginPassSpeedTrack and never get here.
   // A goalie shot uses beginShotSpeedTrack with no wrist/snap/slap kind. It still counts.
@@ -14458,6 +14712,9 @@ function shotWasDeflected(): boolean {
 /** One whiff for the whole deflected flight. 0.28, so most tips are still saved. */
 let deflectWhiffStamp = Number.NaN;
 let deflectWhiffYes = false;
+/** One deflect-in roll for this shot. A miss and a later save share it. */
+let goalieDeflectInAt = Number.NaN;
+let goalieDeflectInYes = false;
 
 function deflectSaveWhiff(): boolean {
   if (!shotWasDeflected()) return false;
@@ -19661,7 +19918,8 @@ function pokeCheck(user: Skater): void {
     const ahead = (holder.x - user.x) * fx + (holder.z - user.z) * fz;
     if (holder.kind === "goalie") {
       const reach = holder.coverPose > 0.25 ? 2.55 : 2.2;
-      if ((dBlade < reach || dBody < reach + 0.2) && ahead > -0.85) {
+      if ((dBlade < reach || dBody < reach + 0.2) && ahead > -0.85 && !puckClearsFlatDive(user, puck.y)) {
+        notePuckCollision(user, puck.y, flatDiveSkater(user), puckVolumeMaxY(user), "xz_distance");
         const towardCenter = attackDir(holder.side);
         const lx = -fz;
         const lz = fx;
@@ -19695,8 +19953,9 @@ function pokeCheck(user: Skater): void {
     const bodyR = (dive ? DIVE_POKE_BODY : cpu ? 0 : 2.25) * (cpu ? 1 : reachMul);
     const aheadMin = cpu && !dive ? 0.22 : -0.85;
     let carrierHandled = false;
-    if ((dBlade < reach || (bodyR > 0 && dBody < bodyR)) && ahead > aheadMin) {
+    if ((dBlade < reach || (bodyR > 0 && dBody < bodyR)) && ahead > aheadMin && !puckClearsFlatDive(user, puck.y)) {
       carrierHandled = true;
+      notePuckCollision(user, puck.y, flatDiveSkater(user), puckVolumeMaxY(user), "xz_distance");
       failShootoutGoaliePoke(user);
       const lx = -fz;
       const lz = fx;
@@ -19788,9 +20047,16 @@ function pokeCheck(user: Skater): void {
       if (
         (dLoose < DIVE_POKE_BLADE || bodyLoose < DIVE_POKE_BODY) &&
         aheadLoose > -0.85 &&
-        puck.y < 1.2 &&
+        (flatDiveSkater(user) ? !puckClearsFlatDive(user, puck.y) : puck.y < LOOSE_BODY_MAX_Y) &&
         !glassRideLive()
       ) {
+        notePuckCollision(
+          user,
+          puck.y,
+          true,
+          flatDiveSkater(user) ? puckVolumeMaxY(user) : LOOSE_BODY_MAX_Y,
+          "xz_distance",
+        );
         knockLooseLikeStrip(user, true);
       }
     }
@@ -19812,17 +20078,18 @@ function pokeCheck(user: Skater): void {
   const dBody = Math.hypot(user.x - puck.x, user.z - puck.z);
   const pokeReach =
     userControlsGoalie(user) ? GOALIE_STICK_LEN + 0.2 : 0.95 * (stance ? 1.35 : 1);
-  const bladeHit = user.poke > 0 && d < pokeReach && puck.y < 0.4;
+  const bladeHit = user.poke > 0 && d < pokeReach && puck.y < BLADE_POKE_MAX_Y;
   const throughBody =
     user.id === world.userId &&
     user.kind !== "goalie" &&
     !liveShotFlight() &&
     dBody < user.radius * 1.35 &&
-    puck.y < 1.2;
+    puck.y < LOOSE_BODY_MAX_Y;
   if (skillSweepPoke && user.id === world.userId && user.poke > 0 && sweepLooseContact(user)) {
     if (glassRideLive()) return;
     if (!skillSweepBat) {
       skillSweepBat = true;
+      notePuckCollision(user, puck.y, true, BLADE_POKE_MAX_Y, "xz_distance");
       const { fx, fz } = heading(user.yaw);
       noteRelease("poke", user);
       puck.vx = fx * 8.2;
@@ -19838,6 +20105,7 @@ function pokeCheck(user: Skater): void {
   if (user.id === world.userId && user.poke > 0) {
     if (bladeHit) {
       failShootoutGoaliePoke(user);
+      notePuckCollision(user, puck.y, true, BLADE_POKE_MAX_Y, "xz_distance");
       knockLooseLikeStrip(user, false);
     }
     return;
@@ -19847,6 +20115,7 @@ function pokeCheck(user: Skater): void {
     failShootoutGoaliePoke(user);
     if (world.time < stickLooseUntil && (user.id !== world.userId || user.id === stickLooseFrom))
       return;
+    notePuckCollision(user, puck.y, true, bladeHit ? BLADE_POKE_MAX_Y : LOOSE_BODY_MAX_Y, "xz_distance");
     noteUserPossession(user.id);
     puck.owner = user.id;
     const livePass =
@@ -20425,7 +20694,7 @@ function skillStickSweep(user: Skater, act: Actions): boolean {
  */
 function sweepLooseContact(user: Skater): boolean {
   const puck = world.puck;
-  if (puck.y >= 0.4) return false;
+  if (puck.y >= BLADE_POKE_MAX_Y) return false;
   const blade = stickBlade(user);
   if (Math.hypot(blade.x - puck.x, blade.z - puck.z) < 0.95) return true;
   const { fx, fz } = heading(user.yaw);
@@ -22703,8 +22972,11 @@ function holdOffShell(
     along = Math.max(0.05, along);
     if (limit > 0.05 && along > limit - 0.03) along = Math.max(0.05, limit - 0.07);
     zz = Math.max(-(hw - 0.03), Math.min(hw - 0.03, zz));
-  } else if (limit > 0.05 && along < limit + 0.04) {
-    along = limit + 0.1;
+  } else {
+    const yClamped = Math.max(0, Math.min(y, GOAL_H));
+    const ySurf = yClamped <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : yClamped;
+    const back = cageDepthAt(zz, ySurf);
+    if (back > 0.05 && along < back + 0.08) along = back + 0.1;
   }
   puck.x = mouth + side * along;
   puck.z = zz;
@@ -22725,8 +22997,10 @@ function holdOffShell(
   } else if (vn < 0) {
     vx -= 1.22 * vn * nx;
     vz -= 1.22 * vn * nz;
+    if (n.na > 0.45 && vx * side < 0) vx -= vx * side * side;
     writeRebound(puck, vx, puck.vy * 0.25, vz, soft ? cap * 0.08 : cap * 0.4);
   } else {
+    if (n.na > 0.45 && vx * side < 0) vx -= vx * side * side;
     writeRebound(puck, vx, puck.vy * 0.25, vz, soft ? cap * 0.08 : cap * 0.4);
   }
 }
@@ -22742,7 +23016,11 @@ function sealCageShell(
 ): boolean {
   const dist = Math.hypot(puck.x - prevX, puck.y - prevY, puck.z - prevZ);
   const steps = Math.max(1, Math.min(36, Math.ceil(dist / 0.035)));
+  const mouth = side * GOAL_LINE_X;
   let prev = cageZone(side, prevX, prevY, prevZ);
+  let px = prevX;
+  let py = prevY;
+  let pz = prevZ;
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const x = prevX + (puck.x - prevX) * t;
@@ -22754,7 +23032,40 @@ function sealCageShell(
       holdOffShell(puck, side, fromInside, x, y, z, soft, prev === "over" || next === "over");
       return true;
     }
+    // A corner cut jumps wide ↔ behind without an "in" sample. A puck already past the center back is rimming behind the net.
+    const wideBehind =
+      (prev === "wide" && next === "behind") || (prev === "behind" && next === "wide");
+    if (wideBehind) {
+      const wideX = prev === "wide" ? px : x;
+      const wideY = prev === "wide" ? py : y;
+      const wideAlong = (wideX - mouth) * side;
+      const yClamped = Math.max(0, Math.min(wideY, GOAL_H));
+      const ySurf = yClamped <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : yClamped;
+      const maxBack = cageDepthAt(0, ySurf);
+      const startAlong = (prevX - mouth) * side;
+      const startClamped = Math.max(0, Math.min(prevY, GOAL_H));
+      const startSurf = startClamped <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : startClamped;
+      const startMax = cageDepthAt(0, startSurf);
+      // The flip's wide endpoint can already be past center depth. The step start is the rim test.
+      const inDepth =
+        (wideAlong > 0.04 && wideAlong < maxBack) || (startAlong > 0.04 && startAlong < startMax);
+      if (inDepth) {
+        let bx = prev === "behind" ? px : x;
+        const by = prev === "behind" ? py : y;
+        const bz = prev === "behind" ? pz : z;
+        const bAlong = (bx - mouth) * side;
+        const byClamped = Math.max(0, Math.min(by, GOAL_H));
+        const bSurf = byClamped <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : byClamped;
+        const face = cageDepthAt(bz, bSurf);
+        if (face > 0.05 && bAlong > face + 0.08) bx = mouth + side * (face + 0.1);
+        holdOffShell(puck, side, false, bx, by, bz, soft, false);
+        return true;
+      }
+    }
     prev = next;
+    px = x;
+    py = y;
+    pz = z;
   }
   return false;
 }
@@ -22898,6 +23209,14 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
       // Behind the base the boundary is the curved frame, not a flat wall on the post line.
       const depthHere = Math.max(iceDepth, cageDepthAt(prevZ, 0));
       if (along > depthHere - 0.04 && prevAlong > cageDepthAt(prevZ, 0) - 0.02) continue;
+      const yNow = Math.max(0, Math.min(puck.y, GOAL_H));
+      const yWas = Math.max(0, Math.min(prevY, GOAL_H));
+      const surfNow = yNow <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : yNow;
+      const surfWas = yWas <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : yWas;
+      const shellNow = cageDepthAt(puck.z, surfNow);
+      const shellWas = cageDepthAt(prevZ, surfWas);
+      if (shellNow > 0.05 && along > shellNow) continue;
+      if (shellWas > 0.05 && prevAlong > shellWas) continue;
       const xIn = inFoot || (prevAlong > -0.1 && prevAlong < iceDepth + 0.14);
       if (!xIn) continue;
       if (puck.y > GOAL_H + 0.08 && prevY > GOAL_H + 0.08) continue;
@@ -23855,6 +24174,48 @@ function seatPuckOnContact(puck: Puck, x: number, y: number, z: number): void {
   puck.z = z;
 }
 
+/**
+ * A goalie touch that is not fully stopped.
+ * Clean stays rare. A screen adds some. A tip already on the shot adds more.
+ * Read this before markShotDeflected, which would make every save look tipped.
+ */
+function goalieDeflectInChance(): number {
+  let p = 0.04;
+  if (shotLaneScreen()) p += 0.13;
+  if (shotWasDeflected()) p += 0.28;
+  return p > 0.48 ? 0.48 : p;
+}
+
+function takeGoalieDeflectIn(g: Skater): boolean {
+  if (g.id === world.userId) return false;
+  if (world.shootout?.phase === "live") return false;
+  if (goalieDeflectInAt !== world.lastShoot) {
+    goalieDeflectInAt = world.lastShoot;
+    goalieDeflectInYes = Math.random() < goalieDeflectInChance();
+  }
+  return goalieDeflectInYes;
+}
+
+/** Same net aim as a low-stick rebound that beats the goalie. Height stays under the bar. */
+function steerGoalieDeflectIn(g: Skater, puck: Puck): void {
+  const end = goalieOwnEnd(g);
+  const mouth = end * GOAL_LINE_X;
+  if ((mouth - puck.x) * end < 0.22) puck.x = mouth - end * 0.4;
+  let y = puck.y;
+  if (y > GOAL_H - 0.24) y = GOAL_H - 0.32;
+  if (y < PUCK_Y + 0.04) y = PUCK_Y + 0.04;
+  const plan = planLowStickRebound(end, puck.x, y, puck.z, 0.75, 0.1);
+  const along = Math.max(0.2, (mouth - puck.x) * end);
+  const t = along / Math.max(4, Math.hypot(plan.vx, plan.vz));
+  const vyCap = (GOAL_H - 0.22 - y + 6 * t * t) / Math.max(0.05, t);
+  puck.y = y;
+  puck.vx = plan.vx;
+  puck.vz = plan.vz;
+  puck.vy = Math.max(0, Math.min(plan.vy, vyCap, 0.55));
+  stickBackSide = end;
+  stickBackUntil = world.time + 0.75;
+}
+
 function applyGoalieSave(
   g: Skater,
   puck: Puck,
@@ -23864,6 +24225,7 @@ function applyGoalieSave(
   stickLow = false,
   blocker = false,
 ): void {
+  const intoNet = takeGoalieDeflectIn(g);
   markShotDeflected();
   const prevX = puck.x;
   const prevZ = puck.z;
@@ -23873,7 +24235,18 @@ function applyGoalieSave(
   g.windup = 0;
   g.poke = 0.34;
   if (g.side === "home") reboundChance = Math.max(reboundChance, userIdle() ? 0.86 : 0.64);
-  if (Math.random() < reboundChance) {
+  if (intoNet) {
+    noteDeflect("rebound", g);
+    puck.owner = null;
+    world.coverT = 0;
+    world.reboundN += 1;
+    world.reboundSoft = false;
+    world.lastShotCorner = false;
+    world.lastShotCornerSide = 0;
+    steerGoalieDeflectIn(g, puck);
+    g.coverPose = Math.max(g.coverPose, 0.32);
+    g.stun = Math.max(g.stun, 0.16);
+  } else if (Math.random() < reboundChance) {
     noteDeflect("rebound", g);
     const out = attackDir(g.side);
     const slot = g.z === 0 ? (Math.random() < 0.5 ? 1 : -1) : -Math.sign(g.z);
@@ -24035,9 +24408,130 @@ function butterflyHandSave(g: Skater, puckY: number, puckZ: number): boolean {
   return goalieRaisedHandCovers(puckY, (puckZ - g.z) * blockerDir);
 }
 
+/** Inclusive y band shared by bodyTouch and every standing dive-block circle. */
+const PUCK_BODY_MIN_Y = 0.02;
+const PUCK_BODY_MAX_Y = 1.82;
+/**
+ * Flat dive / divePoke body on the ice.
+ * A puck at y >= 0.5 is above this top and must not be blocked.
+ */
+const DIVE_VOLUME_MAX_Y = 0.32;
+/** Torso box inside equipmentHits. The side tests are strict inequalities. */
+const GOALIE_TORSO_MIN_Y = 0.05;
+const GOALIE_TORSO_TOP_INSET = 0.02;
+const GOALIE_TORSO_HALF_X = 0.36;
+const GOALIE_TORSO_HALF_Z = 0.3;
+/** Standing through-body claim, and a dive poke that is not flat dive or divePoke, reject a puck at or above this. */
+const LOOSE_BODY_MAX_Y = 1.2;
+/** Blade poke and the skill sweep reject a puck at or above this. */
+const BLADE_POKE_MAX_Y = 0.4;
+
+export type ReplayHitbox = {
+  type: "cylinder" | "aabb";
+  centerY: number;
+  halfHeight: number;
+  radius: number;
+  maxY: number;
+  minY: number;
+  poseUsed: string;
+};
+
+export type ReplayCollision = {
+  tested: true;
+  used3D: boolean;
+  puckYAtTest: number;
+  playerMaxYAtTest: number;
+  playerId: number;
+  accepted: true;
+  reason: string;
+};
+
+const frameCollisions: ReplayCollision[] = [];
+
+function notePuckCollision(
+  s: Skater,
+  puckY: number,
+  used3D: boolean,
+  playerMaxY: number,
+  reason: string,
+): void {
+  frameCollisions.push({
+    tested: true,
+    used3D,
+    puckYAtTest: puckY,
+    playerMaxYAtTest: playerMaxY,
+    playerId: s.id,
+    accepted: true,
+    reason,
+  });
+}
+
+function takeFrameCollisions(): ReplayCollision[] {
+  if (frameCollisions.length === 0) return [];
+  const out = frameCollisions.slice();
+  frameCollisions.length = 0;
+  return out;
+}
+
+function dropFrameCollisions(): void {
+  frameCollisions.length = 0;
+}
+
+function bodyTouchExtra(id: number): number {
+  return id === world.userId ? 0.2 : 0.1;
+}
+
+function verticalVolume(
+  type: ReplayHitbox["type"],
+  minY: number,
+  maxY: number,
+  radius: number,
+  poseUsed: string,
+): ReplayHitbox {
+  return {
+    type,
+    centerY: (minY + maxY) * 0.5,
+    halfHeight: (maxY - minY) * 0.5,
+    radius,
+    maxY,
+    minY,
+    poseUsed,
+  };
+}
+
+/** Live pose name, or the dive / standing / goalie fallback when no sampler is installed. */
+function volumePose(s: Skater): string {
+  return poseUsedLabel(s, liveBoardPose(s));
+}
+
+/** Non-goalie dive or divePoke. The body is flat, so the cylinder top is DIVE_VOLUME_MAX_Y. */
+function flatDiveSkater(s: Skater): boolean {
+  if (s.kind === "goalie" || s.dive <= 0.04) return false;
+  const pose = volumePose(s);
+  return pose === "dive" || pose === "divePoke";
+}
+
+/** Puck is outside the flat dive cylinder. Standing and goalie volumes are not cleared here. */
+function puckClearsFlatDive(s: Skater, y: number): boolean {
+  return flatDiveSkater(s) && (y > DIVE_VOLUME_MAX_Y || y < PUCK_BODY_MIN_Y);
+}
+
+/** Top of the body volume the puck tests select for this skater right now. */
+function puckVolumeMaxY(s: Skater): number {
+  if (flatDiveSkater(s)) return DIVE_VOLUME_MAX_Y;
+  if (s.dive > 0.04 || s.kind !== "goalie") return PUCK_BODY_MAX_Y;
+  return GOAL_H - GOALIE_TORSO_TOP_INSET;
+}
+
 function equipmentHits(g: Skater, x: number, y: number, z: number): boolean {
   if (Math.abs(x - g.x) > 0.62) return false;
-  if (Math.abs(x - g.x) < 0.36 && Math.abs(z - g.z) < 0.3 && y < GOAL_H - 0.02 && y > 0.05) return true;
+  if (
+    Math.abs(x - g.x) < GOALIE_TORSO_HALF_X &&
+    Math.abs(z - g.z) < GOALIE_TORSO_HALF_Z &&
+    y < GOAL_H - GOALIE_TORSO_TOP_INSET &&
+    y > GOALIE_TORSO_MIN_Y
+  )
+    return true;
   const blade = stickBlade(g);
   if (Math.hypot(x - blade.x, z - blade.z) < 0.22 && y < 0.55) return true;
   return equipmentCovers(g, y, z);
@@ -24125,7 +24619,7 @@ function tryGoalieSweep(puck: Puck, prevX: number, prevZ: number, prevY: number)
         grantGoalieIcePass(g);
         return true;
       }
-      if (!onStick && !onBlocker && cpuSaveMiss(g, y, z)) continue;
+      if (!onStick && !onBlocker && cpuSaveMiss(g, y, z) && !takeGoalieDeflectIn(g)) continue;
       const out = attackDir(g.side);
       let reboundChance = g.side === "home" ? 0.22 : 0.9;
       if (world.lastShotOneTimer) {
@@ -24921,8 +25415,19 @@ function shaftClosest(
     x: hx + abx * u,
     y: hand.y + aby * u,
     z: hz + abz * u,
-    r: s.id === world.userId ? 0.28 : 0.2,
+    r: shaftTouchRadius(s),
   };
+}
+
+function shaftTouchRadius(s: Skater): number {
+  return s.id === world.userId ? 0.28 : 0.2;
+}
+
+/** Top of the carry-shaft capsule shaftTouch tests. */
+function shaftCapsuleMaxY(s: Skater): number {
+  const hand = skaterKnobLocal();
+  const plate = skaterPlateLocal();
+  return Math.max(hand.y, plate.y) + shaftTouchRadius(s);
 }
 
 function shaftTouch(s: Skater, x: number, y: number, z: number): boolean {
@@ -24934,9 +25439,8 @@ function shaftTouch(s: Skater, x: number, y: number, z: number): boolean {
 }
 
 function bodyTouch(s: Skater, x: number, y: number, z: number, radScale = 1): boolean {
-  if (y < 0.02 || y > 1.82) return false;
-  const extra = s.id === world.userId ? 0.2 : 0.1;
-  const rad = (s.radius + extra) * radScale;
+  if (y < PUCK_BODY_MIN_Y || y > PUCK_BODY_MAX_Y) return false;
+  const rad = (s.radius + bodyTouchExtra(s.id)) * radScale;
   const dx = x - s.x;
   const dz = z - s.z;
   return dx * dx + dz * dz < rad * rad;
@@ -24984,18 +25488,34 @@ function interceptGoalieFlight(puck: Puck, prevX: number, prevY: number, prevZ: 
     const z = prevZ + dz * t;
     if (Math.hypot(x - shooter.x, z - shooter.z) < 2.2) continue;
     let hit: Skater | null = null;
+    let hitShaft = false;
+    let hitY = y;
     for (const s of world.skaters) {
       if (s.kind === "goalie" || s.id === shooter.id) continue;
       if (dekeCommitBlocks(s.id)) continue;
       if (s.dive > 0.04) continue;
-      if (!bodyTouch(s, x, y, z) && !shaftTouch(s, x, y, z)) continue;
+      const touchedBody = bodyTouch(s, x, y, z);
+      if (!touchedBody && !shaftTouch(s, x, y, z)) continue;
       if (s.id === world.userId) {
         hit = s;
+        hitShaft = !touchedBody;
+        hitY = y;
         break;
       }
-      if (!hit) hit = s;
+      if (!hit) {
+        hit = s;
+        hitShaft = !touchedBody;
+        hitY = y;
+      }
     }
     if (hit) {
+      notePuckCollision(
+        hit,
+        hitY,
+        true,
+        hitShaft ? shaftCapsuleMaxY(hit) : PUCK_BODY_MAX_Y,
+        hitShaft ? "capsule_intersect" : "cylinder_band",
+      );
       grantFlightCarry(hit);
       return true;
     }
@@ -26372,6 +26892,7 @@ function stepWhistlePuck(dt: number): void {
       claimD = dist;
     }
     if (claim) {
+      notePuckCollision(claim, puck.y, true, 0.38, "xz_distance");
       const blade = stickBlade(claim);
       noteUserPossession(claim.id);
       puck.owner = claim.id;
@@ -26391,6 +26912,8 @@ function stepWhistlePuck(dt: number): void {
     const rad = s.radius + 0.06;
     const dist = Math.hypot(dx, dz);
     if (dist >= rad || dist < 1e-4) continue;
+    if (puckClearsFlatDive(s, puck.y)) continue;
+    notePuckCollision(s, puck.y, false, puckVolumeMaxY(s), "xz_distance");
     const nx = dx / dist;
     const nz = dz / dist;
     puck.x = s.x + nx * rad;
@@ -26450,7 +26973,7 @@ function diveStickSamples(s: Skater): { x: number; z: number; r: number }[] {
   const plate = skaterPlateLocal();
   const a = skaterXZ(s, hand.x, hand.z);
   const b = skaterXZ(s, plate.x, plate.z);
-  const rad = s.id === world.userId ? 0.28 : 0.2;
+  const rad = shaftTouchRadius(s);
   const span = Math.hypot(b.x - a.x, b.z - a.z);
   const n = Math.max(2, Math.ceil(span / Math.max(0.12, rad * 0.75)));
   const pts: { x: number; z: number; r: number }[] = [];
@@ -26459,6 +26982,52 @@ function diveStickSamples(s: Skater): { x: number; z: number; r: number }[] {
     pts.push({ x: a.x + (b.x - a.x) * u, z: a.z + (b.z - a.z) * u, r: rad });
   }
   return pts;
+}
+
+/** Farthest edge of the circles blockDiveBodies tests, from the skater root. */
+function diveTestRadius(s: Skater): number {
+  let rad = 0;
+  for (const p of diveBlockSamples(s).concat(diveStickSamples(s))) {
+    const reach = Math.hypot(p.x - s.x, p.z - s.z) + p.r;
+    if (reach > rad) rad = reach;
+  }
+  return rad;
+}
+
+/**
+ * Volume the puck tests are using for this skater.
+ * dive and divePoke lie flat: the top is DIVE_VOLUME_MAX_Y. Other dives keep the standing band.
+ * The radius is the live sample extent.
+ */
+function puckPlayerHitbox(s: Skater, poseUsed: string): ReplayHitbox {
+  if (s.dive > 0.04) {
+    const flat = s.kind !== "goalie" && (poseUsed === "dive" || poseUsed === "divePoke");
+    const maxY = flat ? DIVE_VOLUME_MAX_Y : PUCK_BODY_MAX_Y;
+    return verticalVolume("cylinder", PUCK_BODY_MIN_Y, maxY, diveTestRadius(s), poseUsed);
+  }
+  if (s.kind === "goalie") {
+    return verticalVolume(
+      "aabb",
+      GOALIE_TORSO_MIN_Y,
+      GOAL_H - GOALIE_TORSO_TOP_INSET,
+      GOALIE_TORSO_HALF_X,
+      poseUsed,
+    );
+  }
+  return verticalVolume(
+    "cylinder",
+    PUCK_BODY_MIN_Y,
+    PUCK_BODY_MAX_Y,
+    s.radius + bodyTouchExtra(s.id),
+    poseUsed,
+  );
+}
+
+function poseUsedLabel(s: Skater, sampled: string | null | undefined): string {
+  if (sampled) return sampled;
+  if (s.dive > 0.04) return "dive";
+  if (s.kind === "goalie") return "goalie";
+  return "standing";
 }
 
 /** Park a reversed live shot on the nearest dive circle. Velocity and height stay. */
@@ -26534,16 +27103,18 @@ function blockDiveBodies(
   if (world.whistle || world.stoppage || world.faceoff) return false;
   const x1 = puck.x;
   const z1 = puck.z;
-  const inBand = (y: number) => y >= 0.02 && y <= 1.82;
   let bestT = 2;
   let bestNx = 1;
   let bestNz = 0;
   let bestX = 0;
   let bestZ = 0;
   let bestR = 0;
+  let bestMaxY = PUCK_BODY_MAX_Y;
   let bestS: Skater | null = null;
   for (const s of world.skaters) {
     if (s.dive <= 0.04) continue;
+    const maxY = puckVolumeMaxY(s);
+    const inBand = (y: number) => y >= PUCK_BODY_MIN_Y && y <= maxY;
     const miss = diveOtMissFor(s, x0, z0, puck.vx, puck.vz);
     for (const p of diveBlockSamples(s).concat(diveStickSamples(s))) {
       const sx = x0 - p.x;
@@ -26559,6 +27130,7 @@ function blockDiveBodies(
           bestX = p.x;
           bestZ = p.z;
           bestR = p.r;
+          bestMaxY = maxY;
           bestS = s;
         }
         continue;
@@ -26574,10 +27146,12 @@ function blockDiveBodies(
       bestX = p.x;
       bestZ = p.z;
       bestR = p.r;
+      bestMaxY = maxY;
       bestS = s;
     }
   }
   if (!bestS) return false;
+  const inBand = (y: number) => y >= PUCK_BODY_MIN_Y && y <= bestMaxY;
   const yHit = y0 + (y1 - y0) * bestT;
   const shot = liveShotFlight();
   if (shot && bestS.kind === "goalie" && pathMeetsMouth(puck.x, puck.y, puck.z, puck.vx, puck.vy, puck.vz)) {
@@ -26601,6 +27175,7 @@ function blockDiveBodies(
   noteDeflect("rebound", bestS);
   if (shot) touchFlight("shot", bestS);
   else if (pass) touchFlight("pass", bestS);
+  notePuckCollision(bestS, inBand(yHit) ? yHit : inBand(y1) ? y1 : y0, true, bestMaxY, "cylinder_band");
   return true;
 }
 
@@ -26634,7 +27209,7 @@ function blockUprightShot(
   const z1 = puck.z;
   const span = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
   const n = Math.max(1, Math.ceil(span / 0.05));
-  const inBand = (y: number) => y >= 0.02 && y <= 1.82;
+  const inBand = (y: number) => y >= PUCK_BODY_MIN_Y && y <= PUCK_BODY_MAX_Y;
   let bestT = 2;
   let bestNx = 1;
   let bestNz = 0;
@@ -26643,6 +27218,7 @@ function blockUprightShot(
   let bestR = 0;
   let bestY = y0;
   let bestS: Skater | null = null;
+  let bestShaft = false;
   for (const s of world.skaters) {
     if (s.kind === "goalie" || s.id === world.userId || s.id === shooter.id) continue;
     if (s.side === shooter.side) continue;
@@ -26656,8 +27232,7 @@ function blockUprightShot(
       const z = z0 + (z1 - z0) * t;
       const scale = uprightBodyScale(y);
       if (bodyTouch(s, x, y, z, scale)) {
-        const extra = s.id === world.userId ? 0.2 : 0.1;
-        const rad = (s.radius + extra) * scale;
+        const rad = (s.radius + bodyTouchExtra(s.id)) * scale;
         const dx = x - s.x;
         const dz = z - s.z;
         const sd = Math.hypot(dx, dz);
@@ -26669,6 +27244,7 @@ function blockUprightShot(
         bestR = rad;
         bestY = y;
         bestS = s;
+        bestShaft = false;
         break;
       }
       if (!shaftTouch(s, x, y, z)) continue;
@@ -26684,10 +27260,18 @@ function blockUprightShot(
       bestR = c.r;
       bestY = y;
       bestS = s;
+      bestShaft = true;
       break;
     }
   }
   if (!bestS) return false;
+  notePuckCollision(
+    bestS,
+    bestY,
+    true,
+    bestShaft ? shaftCapsuleMaxY(bestS) : PUCK_BODY_MAX_Y,
+    bestShaft ? "capsule_intersect" : "cylinder_band",
+  );
   markShotDeflected();
   puck.x = bestX + bestNx * (bestR + 0.04);
   puck.z = bestZ + bestNz * (bestR + 0.04);
@@ -26743,7 +27327,7 @@ function blockLaneTouch(
   const z1 = puck.z;
   const span = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
   const n = Math.max(1, Math.ceil(span / 0.05));
-  const inBand = (y: number) => y >= 0.02 && y <= 1.82;
+  const inBand = (y: number) => y >= PUCK_BODY_MIN_Y && y <= PUCK_BODY_MAX_Y;
   let bestT = 2;
   let bestNx = 1;
   let bestNz = 0;
@@ -26753,6 +27337,7 @@ function blockLaneTouch(
   let bestY = y0;
   let bestS: Skater | null = null;
   let bestSoft = false;
+  let bestShaft = false;
   for (const s of world.skaters) {
     if (s.kind === "goalie" || s.id === shooter.id || s.dive > 0.04) continue;
     const teammate = s.side === shooter.side;
@@ -26764,8 +27349,7 @@ function blockLaneTouch(
       const y = y0 + (y1 - y0) * t;
       const z = z0 + (z1 - z0) * t;
       if (bodyTouch(s, x, y, z)) {
-        const extra = s.id === world.userId ? 0.2 : 0.1;
-        const rad = s.radius + extra;
+        const rad = s.radius + bodyTouchExtra(s.id);
         const dx = x - s.x;
         const dz = z - s.z;
         const sd = Math.hypot(dx, dz);
@@ -26778,6 +27362,7 @@ function blockLaneTouch(
         bestY = y;
         bestS = s;
         bestSoft = teammate;
+        bestShaft = false;
         break;
       }
       if (!shaftTouch(s, x, y, z)) continue;
@@ -26794,11 +27379,19 @@ function blockLaneTouch(
       bestY = y;
       bestS = s;
       bestSoft = teammate;
+      bestShaft = true;
       break;
     }
   }
   if (!bestS) return null;
   const ySeat = inBand(bestY) ? bestY : inBand(y1) ? y1 : y0;
+  notePuckCollision(
+    bestS,
+    bestY,
+    true,
+    bestShaft ? shaftCapsuleMaxY(bestS) : PUCK_BODY_MAX_Y,
+    bestShaft ? "capsule_intersect" : "cylinder_band",
+  );
   markShotDeflected();
   if (bestSoft) {
     const sp = Math.hypot(puck.vx, puck.vz) || 1;
@@ -26831,9 +27424,10 @@ function blockStanceShot(puck: Puck, prevX: number, prevY: number, prevZ: number
   if (!liveShotFlight()) return false;
   const s = stanceShotSkater();
   if (!s || s.id === world.lastShooter) return false;
-  const inBand = (y: number) => y >= 0.02 && y <= 1.82;
+  const inBand = (y: number) => y >= PUCK_BODY_MIN_Y && y <= PUCK_BODY_MAX_Y;
   const reflect = (nx: number, nz: number, y: number) => {
     markShotDeflected();
+    notePuckCollision(s, y, true, PUCK_BODY_MAX_Y, "cylinder_band");
     puck.x = s.x + nx * (s.radius + 0.04);
     puck.z = s.z + nz * (s.radius + 0.04);
     puck.y = y;
@@ -27099,8 +27693,18 @@ function stepPuck(dt: number): void {
   if (diveBlockSeatId >= 0) {
     const s = world.skaters[diveBlockSeatId];
     diveBlockSeatId = -1;
-    if (s && s.dive > 0.04 && !stanceBlocked && !diveBlocked && !uprightBlocked && !tipBlocked)
+    if (
+      s &&
+      s.dive > 0.04 &&
+      !stanceBlocked &&
+      !diveBlocked &&
+      !uprightBlocked &&
+      !tipBlocked &&
+      !puckClearsFlatDive(s, puck.y)
+    ) {
+      notePuckCollision(s, puck.y, false, puckVolumeMaxY(s), "xz_distance");
       seatDiveBlockContact(puck, s);
+    }
   }
   if (!stanceBlocked && tryGoalieCreasePoke(puck, prevX, prevZ, prevY)) {
     checkOffside();
@@ -27866,6 +28470,8 @@ type ReplayBody = {
   trackVz: number;
   /** Named pose inferred while this frame was live. Null is no override. */
   pose?: string | null;
+  /** Puck volume that was active for collision tests on this frame. */
+  hitbox: ReplayHitbox;
   /**
    * Predicate results that chose this goalie's pose on this frame.
    * Absent on skaters and on snaps recorded before this field existed.
@@ -27938,6 +28544,8 @@ type ReplaySnap = {
     until: number;
     lastPassTo: number | null;
   };
+  /** Puck–player contacts resolved while this frame was simulated. */
+  collisions?: ReplayCollision[];
 };
 
 type ReplayHud = {
@@ -28309,6 +28917,7 @@ function readGoalieDecision(s: Skater, pose: string | null): GoalieDecisionSnap 
 
 function snapBody(s: Skater, index = 0): ReplayBody {
   const pose = replayPoseSample ? replayPoseSample(s, index) : undefined;
+  const hitbox = puckPlayerHitbox(s, poseUsedLabel(s, pose));
   return {
     x: s.x,
     z: s.z,
@@ -28342,6 +28951,7 @@ function snapBody(s: Skater, index = 0): ReplayBody {
     trackZ: s.trackZ,
     trackVz: s.trackVz,
     pose,
+    hitbox,
     ...(s.kind === "goalie" ? { goalieDecision: readGoalieDecision(s, pose ?? null) } : {}),
     side: s.side,
     kind: s.kind,
@@ -28530,15 +29140,25 @@ export function subscribeReplayBoard(listener: () => void): () => void {
 }
 
 function recordReplay(force = false): void {
-  if (world.replay) return;
+  if (world.replay) {
+    dropFrameCollisions();
+    return;
+  }
   // keepInBowl pulls a parked bench back inside the boards. Park again so the snap stays off the ice.
   if (world.shootout) parkShootoutBench();
   // Hold and non-goal stoppages stay out so a long whistle does not fill REPLAY_CAP.
   // Every faceoff keeps lower, fake, drop, and the live beat before the win.
-  if (!force && world.faceoff && world.faceoffPhase === "hold") return;
-  if (!force && world.stoppage && world.whistle !== "goal" && !offsideTailLive()) return;
+  if (!force && world.faceoff && world.faceoffPhase === "hold") {
+    dropFrameCollisions();
+    return;
+  }
+  if (!force && world.stoppage && world.whistle !== "goal" && !offsideTailLive()) {
+    dropFrameCollisions();
+    return;
+  }
   settleSkaterBoards();
   const ceremony = world.faceoff && world.faceoffPhase !== "hold";
+  const collisions = takeFrameCollisions();
   replayBuf[replayW] = {
     puck: {
       x: world.puck.x,
@@ -28572,6 +29192,7 @@ function recordReplay(force = false): void {
       until: world.oneTimerUntil,
       lastPassTo: world.lastPassTo,
     },
+    ...(collisions.length ? { collisions } : {}),
   };
   replayW = (replayW + 1) % REPLAY_CAP;
   if (replayN < REPLAY_CAP) {
@@ -28763,8 +29384,10 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
     userId: snap.userId,
     bodies: snap.bodies.map((b) => ({
       ...b,
+      ...(b.hitbox ? { hitbox: { ...b.hitbox } } : {}),
       ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
     })),
+    ...(snap.collisions ? { collisions: snap.collisions.map((c) => ({ ...c })) } : {}),
     ref: { ...snap.ref },
     ref2: { ...snap.ref2 },
     ref3: snap.ref3 ? { ...snap.ref3 } : undefined,
@@ -28884,6 +29507,8 @@ export type ReplayFormationSide = {
     stride?: number;
     /** Goalie pose predicates. Absent on skaters and on older downloads. */
     goalieDecision?: GoalieDecisionSnap;
+    /** Collision volume that was active for this player on this frame. */
+    hitbox: ReplayHitbox;
   }[];
 };
 
@@ -28900,6 +29525,11 @@ export type ReplayFormationExport = {
   oneTimerArmed?: boolean;
   oneTimerUntil?: number;
   lastPassTo?: number | null;
+  /**
+   * Puck–player contacts resolved on this frame.
+   * One object when a single contact landed, an array when several did.
+   */
+  collision?: ReplayCollision | ReplayCollision[];
 };
 
 function recordedRoster(b: ReplayBody, index: number): { side: "home" | "away"; kind: SkaterKind; number: number } {
@@ -28948,6 +29578,7 @@ function formationSide(snap: ReplaySnap): ReplayFormationSide {
         ...(b.pose !== undefined ? { pose: b.pose } : {}),
         ...(Number.isFinite(b.stride) ? { stride: b.stride } : {}),
         ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
+        hitbox: { ...b.hitbox },
       };
     }),
   };
@@ -29065,6 +29696,14 @@ function captureReplaySettings(): ReplaySettingsSnapshot {
   };
 }
 
+function exportedCollision(
+  list: readonly ReplayCollision[] | undefined,
+): ReplayCollision | ReplayCollision[] | undefined {
+  if (!list || list.length === 0) return undefined;
+  if (list.length === 1) return { ...list[0] };
+  return list.map((c) => ({ ...c }));
+}
+
 function replayExport(
   frame: number,
   time: number,
@@ -29073,6 +29712,7 @@ function replayExport(
   settings?: ReplaySettingsSnapshot,
 ): ReplayFormationExport {
   const ot = original.oneTimer;
+  const collision = exportedCollision(original.collisions);
   return {
     frame,
     time,
@@ -29087,6 +29727,7 @@ function replayExport(
           lastPassTo: ot.lastPassTo,
         }
       : {}),
+    ...(collision ? { collision } : {}),
   };
 }
 
@@ -34088,6 +34729,7 @@ function wearSkatersNow(): readonly WearSkater[] {
 }
 
 export function stepSim(dt: number): void {
+  dropFrameCollisions();
   const act = readActions();
   trackSkillStick(act);
   if (stepInstantReplay(dt, act)) return;

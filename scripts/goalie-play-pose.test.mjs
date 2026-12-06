@@ -48,9 +48,9 @@ const {
   defendDir,
   deflectIronIn,
   faceYaw,
-  goalieBlockerHand,
   goalieButterflyPose,
   goaliePokeCheckPose,
+  goalieDiveSavePose,
   goaliePlaysPuck,
   goaliePlayPuckPose,
   goalieShotSave,
@@ -1343,12 +1343,72 @@ test("a passive iron watch can deflect in", () => {
   assert.equal(deflectIronIn(false, "out", 0.1), "out");
 });
 
-test("an opposing carrier within a stick length of the blocker is a poke check", () => {
+test("diving stick save needs a real shot the goalie cannot play in front", () => {
   live();
   const g = goalie("home");
   const end = defendDir("home") > 0 ? 1 : -1;
-  g.x = end * (GOAL_LINE_X - 1.4);
-  g.z = 0.2;
+  const attack = -end;
+  const foe = world.skaters.find((s) => s.side === "away" && s.kind !== "goalie");
+  assert.ok(foe);
+  const crease = new Set(["goalieButterfly", "goalieMid", "goalieUpright", "goaliePerimeter", "goalieCover"]);
+  g.x = end * (GOAL_LINE_X - 0.85);
+  g.z = 0;
+  g.yaw = faceYaw("home");
+  g.vx = 0;
+  g.vz = 0;
+  g.dive = 1.2;
+  g.tumble = 0;
+  g.celebrate = 0;
+  g.coverPose = 0;
+  g.struck = 0;
+  g.stun = 0;
+  world.puck.owner = null;
+  world.puck.x = g.x + attack * 4;
+  world.puck.z = 0;
+  world.puck.y = 0.2;
+  world.puck.vx = 0;
+  world.puck.vy = 0;
+  world.puck.vz = 0;
+  world.lastShooter = null;
+  world.lastShoot = -10;
+  world.lastPass = -10;
+  // Home faces the attack. +Z is the goalie's left, the stick-dive side.
+  g.vz = 1;
+  assert.equal(goalieDiveSavePose(g), "goalieDivingStickSave");
+  assert.equal(goalieShotSave(g), false);
+  const quiet = inferNamedPose(g, g.id);
+  assert.notEqual(quiet, "goalieDivingStickSave");
+  assert.ok(crease.has(quiet), quiet);
+
+  world.puck.vx = end * 12;
+  world.lastShooter = foe.id;
+  world.lastShoot = world.time;
+  world.lastPass = -10;
+  assert.equal(goalieShotSave(g), true);
+  assert.equal(inferNamedPose(g, g.id), "goalieDivingStickSave");
+
+  world.puck.x = g.x + attack * 0.4;
+  world.puck.z = 0;
+  const inFront = inferNamedPose(g, g.id);
+  assert.notEqual(inFront, "goalieDivingStickSave");
+
+  world.puck.x = g.x + end * 0.6;
+  world.puck.z = 0;
+  assert.equal(inferNamedPose(g, g.id), "goalieDivingStickSave");
+
+  g.x = end * (GOAL_LINE_X + 0.31);
+  world.puck.x = g.x + attack * 4;
+  world.puck.z = 0;
+  assert.notEqual(inferNamedPose(g, g.id), "goalieDivingStickSave");
+});
+
+test("poke check is a close loose puck in front of the goal line, not a carried puck", () => {
+  live();
+  const g = goalie("home");
+  const end = defendDir("home") > 0 ? 1 : -1;
+  const attack = -end;
+  g.x = end * (GOAL_LINE_X - 0.85);
+  g.z = 0;
   g.yaw = faceYaw("home");
   g.vx = 0;
   g.vz = 0;
@@ -1361,25 +1421,42 @@ test("an opposing carrier within a stick length of the blocker is a poke check",
   const foe = world.skaters.find((s) => s.side === "away" && s.kind !== "goalie");
   const mate = world.skaters.find((s) => s.side === "home" && s.kind !== "goalie");
   assert.ok(foe && mate);
-  const hand = goalieBlockerHand(g);
-  world.puck.owner = foe.id;
-  world.puck.x = hand.x;
-  world.puck.y = hand.y;
-  world.puck.z = hand.z;
+  const crease = new Set(["goalieButterfly", "goalieMid", "goalieUpright", "goaliePerimeter", "goalieCover"]);
+  world.puck.owner = null;
+  world.puck.x = g.x + attack * 1.5;
+  world.puck.y = 0.08;
+  world.puck.z = 0;
   world.puck.vx = 0;
   world.puck.vy = 0;
   world.puck.vz = 0;
   assert.equal(goaliePokeCheckPose(g), true);
   assert.equal(inferNamedPose(g, g.id), "goaliePokeCheck");
 
-  world.puck.z = hand.z + GOALIE_STICK_LEN + 0.08;
+  world.puck.x = g.x + attack * 2.5;
+  assert.equal(goaliePokeCheckPose(g), true);
+  world.puck.x = g.x + attack * 2.51;
+  assert.equal(goaliePokeCheckPose(g), false);
+  assert.ok(crease.has(inferNamedPose(g, g.id)), inferNamedPose(g, g.id));
+
+  world.puck.x = g.x + attack * 1.5;
+  g.x = end * (GOAL_LINE_X + 0.16);
+  assert.equal(goaliePokeCheckPose(g), false);
+  assert.ok(crease.has(inferNamedPose(g, g.id)), inferNamedPose(g, g.id));
+
+  g.x = end * (GOAL_LINE_X - 0.85);
+  world.puck.x = g.x + attack * 1.5;
+  world.puck.vx = end * 12;
+  world.lastShooter = foe.id;
+  world.lastShoot = world.time;
+  world.lastPass = -10;
   assert.equal(goaliePokeCheckPose(g), false);
   assert.notEqual(inferNamedPose(g, g.id), "goaliePokeCheck");
 
-  world.puck.z = hand.z;
-  world.puck.owner = g.id;
+  world.puck.vx = 0;
+  world.lastShooter = null;
+  world.puck.owner = foe.id;
   assert.equal(goaliePokeCheckPose(g), false);
-  world.puck.owner = null;
+  world.puck.owner = g.id;
   assert.equal(goaliePokeCheckPose(g), false);
   world.puck.owner = mate.id;
   assert.equal(goaliePokeCheckPose(g), false);
