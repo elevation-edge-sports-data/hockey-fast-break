@@ -5373,6 +5373,22 @@ export function PlayerMesh({
       wristBack.current = world.lastShotBackhand;
     }
     if (wristLeft.current > 0) wristLeft.current = Math.max(0, wristLeft.current - Math.min(0.05, delta || 0));
+    // Playback keeps advancing world.time, so the live 0.1s lastShoot gate never opens.
+    // Drive the backhand release from the restored follow clock instead.
+    if (
+      world.replay &&
+      !wristBlocked &&
+      !forehandFollow &&
+      follow > 0.02 &&
+      !world.lastShotSlap &&
+      world.lastShotKind !== "slap"
+    ) {
+      const total = Math.max(follow, shotFollowTime(world.lastShotKind, false), 0.2);
+      wristSpan.current = total;
+      wristLeft.current = follow;
+      wristBack.current = world.lastShotBackhand || world.lastShotKind === "backhand";
+      wristHold.current = wristBack.current ? BH_PLANT : WRIST_PLANT;
+    }
     let wristKey: WristKey | null = null;
     const ownsPuck = world.puck.owner === index;
     if (forehandFollow) {
@@ -5401,7 +5417,7 @@ export function PlayerMesh({
       if (after.phase === "release") wristKey = lerpWrist(from, releaseKey, after.u);
       else if (after.phase === "follow") wristKey = lerpWrist(releaseKey, followKey, after.u);
       else wristKey = lerpWrist(followKey, settleKey, after.u);
-    } else if (!wristBlocked && !slapRelease && !slapLoad && follow <= 0.02 && wind > 0.04 && wind <= 0.5 && ownsPuck && !world.windupCancel) {
+    } else if (!wristBlocked && !slapRelease && !slapLoad && follow <= 0.02 && wind > 0.04 && wind <= 0.5 && ownsPuck && (!world.windupCancel || world.replay)) {
       const backhandWind = world.lastShotBackhand && s.id === world.userId;
       const loadKey = backhandWind ? BH_LOAD : WRIST_LOAD;
       const plantKey = backhandWind ? BH_PLANT : WRIST_PLANT;
@@ -5411,7 +5427,8 @@ export function PlayerMesh({
       wristFrom.current = wristKey;
     }
     const wrist = wristKey !== null;
-    const slap = !wrist && slapLoad ? slapStick(wind, follow) : null;
+    const replaySlapFollow = world.replay && !wrist && follow > 0.02 && (world.lastShotSlap || world.lastShotKind === "slap");
+    const slap = !wrist && slapLoad ? slapStick(wind, follow) : replaySlapFollow ? slapStick(Math.max(wind, 1), follow) : null;
     const carryPose = !goalie && world.puck.owner === index && !slapping && !wrist && !diving && !tumbling && !cheer && !rage && s.struck <= 0.2 && !brawlPoseFor(s.id);
     const dekePose = carryPose && s.deke > 0.02;
     const sidePose = carryPose && !dekePose && s.stickPull > 0.02;
@@ -5756,6 +5773,43 @@ export function PlayerMesh({
         applyPoseJoints(goalie ? "goalieDebug" : "debug", poseGroups());
       }
       stampPoseOverride(index, s, poseGroups());
+    }
+    // The recorded still is already stamped. A replay windup or release plays the
+    // procedural sequence on top so that still cannot freeze the swing.
+    if (
+      world.replay &&
+      !showPreview &&
+      !wristBlocked &&
+      (wind > 0.04 || follow > 0.02) &&
+      (slap || wristKey) &&
+      body.current &&
+      stick.current &&
+      bladeGrp.current &&
+      lArm.current &&
+      rArm.current &&
+      lFore.current &&
+      rFore.current
+    ) {
+      const shotLimbs: ResidualLimbs = {
+        body: body.current,
+        lLeg: lLeg.current,
+        rLeg: rLeg.current,
+        lShin: lShin.current,
+        rShin: rShin.current,
+        lBoot: lBoot.current,
+        rBoot: rBoot.current,
+        lArm: lArm.current,
+        rArm: rArm.current,
+        lFore: lFore.current,
+        rFore: rFore.current,
+        stick: stick.current,
+        blade: bladeGrp.current,
+        layout,
+        torsoPivot,
+        root: g,
+      };
+      if (slap) poseSlapSequence(shotLimbs, slap, "all");
+      else if (wristKey) poseWristSequence(shotLimbs, wristKey, wristKey.open, wristKey.flat, "all");
     }
     if (body.current) {
       playerShadowCom(body.current, _shadowCom);

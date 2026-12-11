@@ -16,7 +16,7 @@ import {
   REPLAY_RADIUS_MIN,
   type CamPoint,
 } from "./replayCameras";
-import { world } from "./sim";
+import { world, type ReplayCamSample } from "./sim";
 import type { CamMode } from "./store";
 
 export type RinkPick = MarkLock | { kind: "ice"; x: number; z: number };
@@ -147,6 +147,8 @@ export function RinkOrbitCamera({
   onFreestyle,
   eyeRef,
   mark,
+  recordedPose,
+  onOrbitClaim,
 }: {
   getLook: () => { x: number; y: number; z: number };
   orbit: MutableRefObject<RinkOrbit>;
@@ -159,6 +161,10 @@ export function RinkOrbitCamera({
   onFreestyle?: () => void;
   eyeRef?: MutableRefObject<CamPoint | null>;
   mark?: MutableRefObject<IceMark>;
+  /** Stored live pose. When set, the solver is skipped for this frame. */
+  recordedPose?: MutableRefObject<ReplayCamSample["pose"] | null>;
+  /** Drag, wheel, or stick orbit started. The viewer leaves Recorded. */
+  onOrbitClaim?: () => void;
 }) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
@@ -166,14 +172,17 @@ export function RinkOrbitCamera({
   const getLookRef = useRef(getLook);
   const onPickRef = useRef(onPick);
   const onFreestyleRef = useRef(onFreestyle);
+  const onOrbitClaimRef = useRef(onOrbitClaim);
   const rig = useRef<Rig>(freshRig());
   getLookRef.current = getLook;
   onPickRef.current = onPick;
   onFreestyleRef.current = onFreestyle;
+  onOrbitClaimRef.current = onOrbitClaim;
 
   useEffect(() => {
     const el = gl.domElement;
     const claim = () => {
+      onOrbitClaimRef.current?.();
       if (!camModeRef) {
         seedFormationOrbit(getLookRef.current(), orbit.current, adjusted);
         return;
@@ -245,8 +254,18 @@ export function RinkOrbitCamera({
     const look = getLookRef.current();
     const selected = camModeRef?.current;
     const persp = camera as THREE.PerspectiveCamera;
+    const recorded = recordedPose?.current;
 
-    if (!camModeRef || !selected) {
+    if (recorded) {
+      rig.current.ready = false;
+      camera.up.set(recorded.up.x, recorded.up.y, recorded.up.z);
+      camera.position.set(recorded.eye.x, recorded.eye.y, recorded.eye.z);
+      camera.lookAt(recorded.look.x, recorded.look.y, recorded.look.z);
+      if (persp.fov !== recorded.fov) {
+        persp.fov = recorded.fov;
+        persp.updateProjectionMatrix();
+      }
+    } else if (!camModeRef || !selected) {
       if (!adjusted.current) {
         const eye = classicFormationEye(look);
         camera.up.set(eye.atk, 0, 0);

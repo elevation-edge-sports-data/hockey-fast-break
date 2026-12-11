@@ -6,6 +6,7 @@ import {
   world,
   type GoalieDecisionSnap,
   type GoalieZKind,
+  type ReplayCamSample,
   type Skater,
   type SkaterKind,
 } from "./sim";
@@ -55,6 +56,8 @@ export type FormationFrame = {
   userId?: number;
   /** Skater id, when a download names the controlled player that way. */
   controlledId?: number;
+  /** Camera that was on screen. Older files omit it. */
+  cam?: ReplayCamSample;
   original: FormationSide;
   adjusted: FormationSide;
 };
@@ -272,6 +275,80 @@ function asSide(v: unknown): FormationSide | null {
   };
 }
 
+function camPoint(v: unknown): { x: number; y: number; z: number } | null {
+  if (!v || typeof v !== "object") return null;
+  const p = v as Record<string, unknown>;
+  const x = num(p.x);
+  const y = num(p.y);
+  const z = num(p.z);
+  if (x === null || y === null || z === null) return null;
+  return { x, y, z };
+}
+
+function attackSign(v: unknown): 1 | -1 | null {
+  return v === 1 || v === -1 ? v : null;
+}
+
+/** A missing or bad camera sample is dropped. It does not reject the frame. */
+function optionalCam(v: unknown): ReplayCamSample | undefined {
+  if (v == null || typeof v !== "object") return undefined;
+  const c = v as Record<string, unknown>;
+  const mode = c.camMode;
+  if (mode !== "classic" && mode !== "chase" && mode !== "broadcast" && mode !== "high" && mode !== "freestyle") {
+    return undefined;
+  }
+  const orbitRaw = c.orbit;
+  if (!orbitRaw || typeof orbitRaw !== "object") return undefined;
+  const orbit = orbitRaw as Record<string, unknown>;
+  const theta = num(orbit.theta);
+  const phi = num(orbit.phi);
+  const radius = num(orbit.radius);
+  const center = camPoint(c.orbitCenter);
+  const poseRaw = c.pose;
+  if (theta === null || phi === null || radius === null || !center || !poseRaw || typeof poseRaw !== "object") {
+    return undefined;
+  }
+  const pose = poseRaw as Record<string, unknown>;
+  const eye = camPoint(pose.eye);
+  const look = camPoint(pose.look);
+  const up = camPoint(pose.up);
+  const fov = num(pose.fov);
+  const homeAttack = attackSign(c.homeAttack);
+  const attackUp = attackSign(c.attackUp);
+  const chaseRaw = c.chaseVelocity;
+  if (!eye || !look || !up || fov === null || !homeAttack || !attackUp || !chaseRaw || typeof chaseRaw !== "object") {
+    return undefined;
+  }
+  const chase = chaseRaw as Record<string, unknown>;
+  const vx = num(chase.x);
+  const vz = num(chase.z);
+  if (vx === null || vz === null) return undefined;
+  const followRaw = c.follow;
+  if (!followRaw || typeof followRaw !== "object") return undefined;
+  const follow = followRaw as Record<string, unknown>;
+  let parsedFollow: ReplayCamSample["follow"];
+  if (follow.kind === "puck") parsedFollow = { kind: "puck" };
+  else if (follow.kind === "skater") {
+    const index = num(follow.index);
+    if (index === null) return undefined;
+    parsedFollow = { kind: "skater", index };
+  } else if (follow.kind === "point") {
+    const point = camPoint(follow);
+    if (!point) return undefined;
+    parsedFollow = { kind: "point", x: point.x, y: point.y, z: point.z };
+  } else return undefined;
+  return {
+    camMode: mode,
+    orbit: { theta, phi, radius },
+    orbitCenter: center,
+    pose: { eye, look, up, fov },
+    homeAttack,
+    attackUp,
+    follow: parsedFollow,
+    chaseVelocity: { x: vx, z: vz },
+  };
+}
+
 function asFrame(v: unknown): FormationFrame | null {
   if (!v || typeof v !== "object") return null;
   const f = v as Record<string, unknown>;
@@ -282,11 +359,13 @@ function asFrame(v: unknown): FormationFrame | null {
   if (frame === null || time === null || !original || !adjusted) return null;
   const userId = optionalNum(f.userId);
   const controlledId = optionalNum(f.controlledId);
+  const cam = optionalCam(f.cam);
   return {
     frame,
     time,
     ...(userId !== undefined ? { userId } : {}),
     ...(controlledId !== undefined ? { controlledId } : {}),
+    ...(cam ? { cam } : {}),
     original,
     adjusted,
   };

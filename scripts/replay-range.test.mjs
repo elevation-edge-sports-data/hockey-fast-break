@@ -96,8 +96,29 @@ function shownFrame() {
 
 const PUCK_BASE = ["owner", "x", "y", "z"];
 const PUCK_SPEED = ["vx", "vy", "vz"];
+const PUCK_EXTRA = ["lastBounceAt"];
 const PLAYER_BASE = ["hitbox", "id", "index", "kind", "number", "side", "x", "yaw", "z"];
-const PLAYER_EXTRA = ["goalieDecision", "pose", "stride", "vx", "vz"];
+const PLAYER_EXTRA = [
+  "goalieDecision",
+  "pose",
+  "stride",
+  "vx",
+  "vz",
+  "aiTarget",
+  "aiInterceptT",
+  "aiInterceptPos",
+  "burstRequested",
+  "burstActive",
+  "effort",
+  "role",
+  "lane",
+  "claimRadius",
+  "canClaim",
+  "decisionReason",
+  "maxSpeed",
+  "currentAccel",
+  "formationSlot",
+];
 
 function assertExportKeys(obj, required, optional) {
   const keys = Object.keys(obj);
@@ -111,6 +132,40 @@ function assertCompactSpeed(obj, names) {
     if (!Object.prototype.hasOwnProperty.call(obj, name)) continue;
     assert.equal(typeof obj[name], "number");
     assert.notEqual(obj[name], 0);
+  }
+}
+
+function assertAiExport(frame) {
+  const ai = frame.ai;
+  assert.equal(typeof ai.timeSinceRelease, "number");
+  assert.ok(ai.passReleasedAt === null || typeof ai.passReleasedAt === "number");
+  assert.ok(ai.intendedReceiver === null || typeof ai.intendedReceiver === "number");
+  assert.equal(typeof ai.trajectoryCacheInvalidated, "boolean");
+  assert.ok(Array.isArray(ai.bounceEvents));
+  assert.ok(Array.isArray(ai.projectedPuck) && ai.projectedPuck.length > 1);
+  const last = ai.projectedPuck[ai.projectedPuck.length - 1];
+  assert.ok(last.t <= 2.001 && last.t > 0.5);
+  assert.equal(typeof last.x, "number");
+  assert.equal(typeof last.z, "number");
+  for (const side of [frame.original, frame.adjusted]) {
+    assert.ok(side.puck.lastBounceAt === null || typeof side.puck.lastBounceAt === "number");
+    for (const player of side.players) {
+      assert.equal(typeof player.aiTarget.x, "number");
+      assert.equal(typeof player.aiTarget.z, "number");
+      assert.ok(player.aiInterceptT === null || typeof player.aiInterceptT === "number");
+      assert.ok(player.aiInterceptPos === null || typeof player.aiInterceptPos.x === "number");
+      assert.equal(typeof player.burstRequested, "boolean");
+      assert.equal(typeof player.burstActive, "boolean");
+      assert.equal(typeof player.effort, "number");
+      assert.equal(typeof player.role, "string");
+      assert.equal(typeof player.lane, "number");
+      assert.equal(typeof player.claimRadius, "number");
+      assert.equal(typeof player.canClaim, "boolean");
+      assert.equal(typeof player.decisionReason, "string");
+      assert.equal(typeof player.maxSpeed, "number");
+      assert.equal(typeof player.currentAccel, "number");
+      assert.equal(typeof player.formationSlot, "string");
+    }
   }
 }
 
@@ -164,13 +219,14 @@ test("marks export the inclusive span and leave the scrubber free", () => {
       assert.equal(frame.time, frame.frame / 60);
       assert.deepEqual(frame.original, frame.adjusted);
       assert.ok(frame.original.players.length > 0);
-      const keys = ["adjusted", "frame", "original", "time", "userId", "oneTimerArmed", "oneTimerUntil", "lastPassTo"];
+      const keys = ["adjusted", "ai", "frame", "original", "time", "userId", "oneTimerArmed", "oneTimerUntil", "lastPassTo"];
       if (i === 0) keys.push("settings");
       if (frame.collision) keys.push("collision");
       assert.deepEqual(Object.keys(frame).sort(), keys.sort());
       assert.equal(frame.userId, world.userId);
       assert.ok(frame.original.players.some((p) => p.id === frame.userId));
-      assertExportKeys(frame.original.puck, PUCK_BASE, PUCK_SPEED);
+      assertExportKeys(frame.original.puck, PUCK_BASE, [...PUCK_SPEED, ...PUCK_EXTRA]);
+      assertAiExport(frame);
       assertCompactSpeed(frame.original.puck, PUCK_SPEED);
       for (const side of [frame.original, frame.adjusted]) {
         assertExportKeys(side.players[0], PLAYER_BASE, PLAYER_EXTRA);

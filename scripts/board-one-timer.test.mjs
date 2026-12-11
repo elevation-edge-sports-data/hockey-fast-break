@@ -1231,3 +1231,142 @@ test("a 1.37 m rail gap shoots and does not claim the puck", () => {
   assert.equal(world.lastShotOneTimer, true);
   assert.equal(world.lastShooter, wall.id);
 });
+
+/** User is the passer and the body in the rail lane. Everyone else is off it. */
+function placeSelf(intent) {
+  const passer = world.skaters.find((s) => s.side === "home" && s.kind === "winger");
+  world.userId = passer.id;
+  parkFar(passer.id);
+  passer.x = -9.13;
+  passer.z = 11.57;
+  passer.yaw = 0;
+  passer.vx = 0;
+  passer.vz = 0;
+  passer.windup = 0;
+  passer.follow = 0;
+  passer.stun = 0;
+  passer.struck = 0;
+  passer.dive = 0;
+  const puck = world.puck;
+  puck.owner = null;
+  puck.x = -10;
+  puck.z = 12.79;
+  puck.y = 0.042;
+  puck.vx = 22;
+  puck.vz = 0;
+  puck.vy = 0;
+  world.lastPass = world.time - 0.25;
+  world.lastPasser = passer.id;
+  world.lastPassTo = null;
+  world.lastPassX = -18;
+  world.lastPassZ = 12.79;
+  world.lastShoot = -10;
+  world.lastShotOneTimer = false;
+  world.lastShotKind = null;
+  world.lastShooter = null;
+  world.goalieSaveT = -10;
+  world.lastHitTime = -10;
+  world.oneTimerArmed = true;
+  world.oneTimerSlap = false;
+  world.oneTimerPass = false;
+  world.oneTimerSaucer = false;
+  setBoardPassIntent(intent);
+  return passer;
+}
+
+test("the user one-times his own rim when he is the player in the lane", () => {
+  fresh();
+  const passer = placeSelf("rim");
+  step(1);
+  assert.equal(world.puck.owner, null);
+  assert.equal(world.lastShotOneTimer, true);
+  assert.equal(world.lastShooter, passer.id);
+});
+
+test("the user one-times his own carom from the rail lane", () => {
+  fresh();
+  const passer = placeSelf("carom");
+  step(1);
+  assert.equal(world.lastShotOneTimer, true);
+  assert.equal(world.lastShooter, passer.id);
+  assert.equal(world.puck.owner, null);
+});
+
+test("the user one-times a bank aimed back at him", () => {
+  fresh();
+  const passer = placeSelf("bank");
+  world.lastPassTo = passer.id;
+  step(1);
+  assert.equal(world.lastShotOneTimer, true);
+  assert.equal(world.lastShooter, passer.id);
+  assert.equal(world.puck.owner, null);
+});
+
+test("a self rim still fires after 3 seconds and drops after 3.6", () => {
+  fresh();
+  const passer = placeSelf("rim");
+  world.lastPassTo = passer.id;
+  world.lastPass = world.time - 3.2;
+  assert.equal(world.lastPassTo, passer.id);
+  step(1);
+  assert.equal(world.lastShotOneTimer, true);
+  assert.equal(world.lastShooter, passer.id);
+
+  fresh();
+  const late = placeSelf("rim");
+  world.lastPassTo = late.id;
+  world.lastPass = world.time - 3.7;
+  step(1);
+  assert.equal(world.lastShotOneTimer, false);
+  assert.equal(world.oneTimerArmed, false);
+  assert.equal(world.oneTimerUntil, -10);
+});
+
+test("a self carom and a self bank still drop at 3 seconds", () => {
+  fresh();
+  placeSelf("carom");
+  world.lastPass = world.time - 3.2;
+  step(1);
+  assert.equal(world.lastShotOneTimer, false);
+  assert.equal(world.oneTimerArmed, false);
+
+  fresh();
+  const passer = placeSelf("bank");
+  world.lastPassTo = passer.id;
+  world.lastPass = world.time - 3.2;
+  step(1);
+  assert.equal(world.lastShotOneTimer, false);
+  assert.equal(world.oneTimerArmed, false);
+});
+
+test("a teammate in the lane still one-times a user rim", () => {
+  fresh();
+  const receiver = world.skaters.find((s) => s.side === "home" && s.kind === "defense");
+  placeRail(receiver, true);
+  setBoardPassIntent("rim");
+  step(1);
+  assert.equal(world.lastShotOneTimer, true);
+  assert.equal(world.lastShooter, receiver.id);
+  assert.equal(world.puck.owner, null);
+});
+
+test("a bank aimed at a teammate does not go to the passer", () => {
+  fresh();
+  const passer = placeSelf("bank");
+  const mate = world.skaters.find((s) => s.side === "home" && s.id !== passer.id && s.kind !== "goalie");
+  world.lastPassTo = mate.id;
+  mate.x = 30;
+  mate.z = 0;
+  step(1);
+  assert.equal(world.lastShotOneTimer, false);
+  assert.notEqual(world.lastShooter, passer.id);
+});
+
+test("a tape pass does not become a self board one-timer", () => {
+  fresh();
+  const passer = placeSelf("rim");
+  setBoardPassIntent(null);
+  step(1);
+  assert.equal(world.lastShotOneTimer, false);
+  assert.notEqual(world.lastShooter, passer.id);
+});

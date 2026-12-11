@@ -146,6 +146,19 @@ function paintBar(
   }
 }
 
+/** Camera sample for the frame under the playhead. It switches halfway and does not blend. */
+function recordedCamAt(frames: readonly FormationFrame[], cursor: number): FormationFrame["cam"] | undefined {
+  if (!frames.length) return undefined;
+  const last = frames.length - 1;
+  const u = Math.max(0, Math.min(last, cursor));
+  const i0 = Math.floor(u);
+  const i1 = Math.min(last, i0 + 1);
+  const t = i1 === i0 ? 0 : u - i0;
+  const dest = frames[i1]?.cam;
+  if (t > 0.5 && dest) return dest;
+  return frames[i0]?.cam;
+}
+
 function seekClient(clientX: number, el: HTMLDivElement, last: number): number {
   const rect = el.getBoundingClientRect();
   const style = getComputedStyle(el);
@@ -176,6 +189,10 @@ function ReplayDriver({
   setCamMode,
   eyeRef,
   lockedRef,
+  recordedRef,
+  recordedPoseRef,
+  onLeaveRecorded,
+  onRecordedFrame,
 }: {
   frames: readonly FormationFrame[];
   cursorRef: MutableRefObject<number>;
@@ -195,21 +212,35 @@ function ReplayDriver({
   setCamMode: (mode: CamMode) => void;
   eyeRef: MutableRefObject<{ x: number; y: number; z: number } | null>;
   lockedRef: MutableRefObject<boolean>;
+  recordedRef: MutableRefObject<boolean>;
+  recordedPoseRef: MutableRefObject<NonNullable<FormationFrame["cam"]>["pose"] | null>;
+  onLeaveRecorded: () => void;
+  onRecordedFrame: (has: boolean) => void;
 }) {
   const framesRef = useRef(frames);
   const setCamModeRef = useRef(setCamMode);
+  const onLeaveRecordedRef = useRef(onLeaveRecorded);
+  const onRecordedFrameRef = useRef(onRecordedFrame);
   const yMoved = useRef(false);
   const yHeld = useRef(false);
   /** True while the gesture that drove the X onto a body is still held. */
   const approachLock = useRef(false);
   framesRef.current = frames;
   setCamModeRef.current = setCamMode;
+  onLeaveRecordedRef.current = onLeaveRecorded;
+  onRecordedFrameRef.current = onRecordedFrame;
 
   useEffect(() => attachInput(window), []);
 
   useFrame((_, rawDt) => {
     const clip = framesRef.current;
+    const publishRecorded = () => {
+      const cam = recordedCamAt(clip, cursorRef.current);
+      onRecordedFrameRef.current(cam != null);
+      recordedPoseRef.current = recordedRef.current && cam ? cam.pose : null;
+    };
     if (lockedRef.current) {
+      publishRecorded();
       paintBar(fillRef.current, labelRef.current, sliderRef.current, cursorRef.current, clip);
       return;
     }
@@ -259,6 +290,7 @@ function ReplayDriver({
       yHeld.current = yDown;
     } else {
       const armOrbit = () => {
+        onLeaveRecordedRef.current();
         const next = claimReplayFreestyle({
           mode: camModeRef.current,
           adjusted,
@@ -344,6 +376,7 @@ function ReplayDriver({
         }
       }
     }
+    publishRecorded();
     paintBar(fillRef.current, labelRef.current, sliderRef.current, cursorRef.current, clip);
   });
 
@@ -369,6 +402,9 @@ function ReplayStage({
   frameRef,
   hist,
   onDepth,
+  recordedRef,
+  onLeaveRecorded,
+  onRecordedFrame,
 }: {
   frames: readonly FormationFrame[];
   cursorRef: MutableRefObject<number>;
@@ -388,6 +424,9 @@ function ReplayStage({
   frameRef: MutableRefObject<FormationFrame | null>;
   hist: MutableRefObject<FormHist>;
   onDepth: (undo: number, redo: number) => void;
+  recordedRef: MutableRefObject<boolean>;
+  onLeaveRecorded: () => void;
+  onRecordedFrame: (has: boolean) => void;
 }) {
   const homeKit = useGame((s) => s.homeKit);
   const awayKit = useGame((s) => s.awayKit);
@@ -396,6 +435,7 @@ function ReplayStage({
   const viewRadius = useRef(16);
   const basis = useRef({ rx: 0, rz: 1, fx: 1, fz: 0 });
   const eyeRef = useRef<{ x: number; y: number; z: number } | null>(null);
+  const recordedPoseRef = useRef<NonNullable<FormationFrame["cam"]>["pose"] | null>(null);
   const editView = useRef<FormationView>("adjusted");
   const onDepthRef = useRef(onDepth);
   onDepthRef.current = onDepth;
@@ -465,6 +505,10 @@ function ReplayStage({
         setCamMode={setCamMode}
         eyeRef={eyeRef}
         lockedRef={lockedRef}
+        recordedRef={recordedRef}
+        recordedPoseRef={recordedPoseRef}
+        onLeaveRecorded={onLeaveRecorded}
+        onRecordedFrame={onRecordedFrame}
       />
       {locked ? (
         <FormationMarkDriver
@@ -479,6 +523,7 @@ function ReplayStage({
           basis={basis}
           activeRef={lockedRef}
           armOrbit={() => {
+            onLeaveRecorded();
             const next = claimReplayFreestyle({
               mode: camModeRef.current,
               adjusted,
@@ -527,6 +572,8 @@ function ReplayStage({
         onFreestyle={() => setCamMode("freestyle")}
         eyeRef={eyeRef}
         mark={mark}
+        recordedPose={recordedPoseRef}
+        onOrbitClaim={onLeaveRecorded}
       />
       <IceCross mark={mark} />
     </>
@@ -695,6 +742,10 @@ export function ReplayViewerView() {
   const [camMode, setCamMode] = useState<CamMode>("classic");
   const camModeRef = useRef<CamMode>("classic");
   const camModeProp = useRef<CamMode>("classic");
+  const [recordedOn, setRecordedOn] = useState(false);
+  const recordedRef = useRef(false);
+  const recordedAvailableRef = useRef(false);
+  const [recordedFrame, setRecordedFrame] = useState(false);
   const adjustedRef = useRef(false);
   const clipSeen = useRef<string | null>(null);
   const togglePlayRef = useRef<() => void>(() => {});
@@ -702,10 +753,25 @@ export function ReplayViewerView() {
     camModeProp.current = camMode;
     camModeRef.current = camMode;
   }
+  const leaveRecorded = () => {
+    if (!recordedRef.current) return;
+    recordedRef.current = false;
+    setRecordedOn(false);
+  };
+  const noteRecordedFrame = (has: boolean) => {
+    if (recordedAvailableRef.current === has) return;
+    recordedAvailableRef.current = has;
+    setRecordedFrame(has);
+  };
   const pickCam = (id: CamMode) => {
     adjustedRef.current = false;
     camModeRef.current = id;
+    leaveRecorded();
     setCamMode(id);
+  };
+  const pickRecorded = () => {
+    recordedRef.current = true;
+    setRecordedOn(true);
   };
   const entries = useMemo(() => libraryEntries(saved, retired, memory), [saved, retired, memory]);
   const entriesRef = useRef(entries);
@@ -716,6 +782,13 @@ export function ReplayViewerView() {
     adjustedRef.current = false;
     const puck = chosen?.frames[0]?.adjusted.puck;
     if (puck) markRef.current = openReplayMark(puck.x, puck.z);
+    const frames = chosen?.frames ?? [];
+    const hasAny = frames.some((frame) => frame.cam != null);
+    const head = frames[0]?.cam != null;
+    recordedRef.current = hasAny;
+    recordedAvailableRef.current = head;
+    if (recordedOn !== hasAny) setRecordedOn(hasAny);
+    if (recordedFrame !== head) setRecordedFrame(head);
   }
   const imported = entries.filter((entry) => !entry.id.startsWith("bundled:"));
   const repo = entries.filter((entry) => entry.id.startsWith("bundled:"));
@@ -1020,7 +1093,7 @@ export function ReplayViewerView() {
               <button
                 key={c.id}
                 type="button"
-                className={camMode === c.id ? "is-on" : ""}
+                className={!recordedOn && camMode === c.id ? "is-on" : ""}
                 title={c.blurb}
                 aria-pressed={camMode === c.id}
                 disabled={!chosen}
@@ -1029,6 +1102,16 @@ export function ReplayViewerView() {
                 {c.label}
               </button>
             ))}
+            <button
+              type="button"
+              className={recordedOn ? "is-on" : ""}
+              title="The camera that was on screen when this frame was recorded"
+              aria-pressed={recordedOn}
+              disabled={!chosen || !recordedFrame}
+              onClick={pickRecorded}
+            >
+              Recorded
+            </button>
           </div>
         </div>
         <div className="formation-top-center">
@@ -1201,6 +1284,9 @@ export function ReplayViewerView() {
                 frameRef={frameRef}
                 hist={hist}
                 onDepth={onDepth}
+                recordedRef={recordedRef}
+                onLeaveRecorded={leaveRecorded}
+                onRecordedFrame={noteRecordedFrame}
               />
             </Canvas>
             <div className="replay-dock">

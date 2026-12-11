@@ -1221,6 +1221,7 @@ function resetSkaters(): void {
   world.awayDot = awayDot;
   world.puck = { x: world.faceX, z: world.faceZ, y: 1.38, vx: 0, vz: 0, vy: 0, owner: null };
   crowdTouch = null;
+  crowdFirstHit = true;
   lastOnIce = { x: world.faceX, z: world.faceZ };
   world.time = 0;
   wallFrame = Number.NaN;
@@ -1338,6 +1339,9 @@ function resetSkaters(): void {
   dekeCommit.clear();
   cpuDekeAt.clear();
   cpuOtLook.clear();
+  cpuCarryId = -1;
+  cpuCarrySince = -1;
+  cpuCarryFrame = Number.NaN;
   stickLooseUntil = -1;
   stickLooseBy = -1;
   stickLooseFrom = -1;
@@ -1356,6 +1360,8 @@ function resetSkaters(): void {
   wingAimFrame = Number.NaN;
   passChaseFrame = Number.NaN;
   passChaseId = -1;
+  clearPassIntercepts();
+  clearReplayAiLog();
   otMeetFrame = Number.NaN;
   otMeetId = -1;
   otMeetPass = Number.NaN;
@@ -1412,6 +1418,8 @@ let boardRide: {
   crossedCenter?: boolean;
   behindNet?: boolean;
   onCorner?: boolean;
+  /** Perpendicular gap from the release to the wall this ride was aimed at. */
+  releasePerp: number;
 } | null = null;
 const overWall = new WeakSet<Puck>();
 // Wall normal from the bounce that started this press. A later overlap on
@@ -1616,6 +1624,39 @@ let cpuOtYes = false;
 const cpuDekeAt = new Map<number, { t: number; cut: number }>();
 /** When the carrier started waiting on a developing odd-man one-timer. */
 const cpuOtLook = new Map<number, number>();
+/** Away CPU who has held the puck since cpuCarrySince. -1 when that possession is not live. */
+let cpuCarryId = -1;
+let cpuCarrySince = -1;
+let cpuCarryFrame = Number.NaN;
+const CPU_STALL_D = 3.5;
+const CPU_STALL_FORWARD = 5.5;
+const CPU_DALLY_D = 1.6;
+const CPU_DALLY_ANY = 2.4;
+const CPU_DALLY_SPEED = 2.2;
+
+function ensureCpuCarryClock(): void {
+  if (cpuCarryFrame === world.time) return;
+  cpuCarryFrame = world.time;
+  const id = world.puck.owner;
+  const s = id !== null ? world.skaters[id] : null;
+  const live =
+    !!s &&
+    s.side === "away" &&
+    s.id !== world.userId &&
+    s.kind !== "goalie" &&
+    !world.faceoff &&
+    !world.stoppage &&
+    !world.whistle;
+  if (!live || s.id !== cpuCarryId) {
+    cpuCarryId = live ? s.id : -1;
+    cpuCarrySince = live ? world.time : -1;
+  }
+}
+
+function cpuCarryAge(): number {
+  return cpuCarrySince < 0 ? 0 : world.time - cpuCarrySince;
+}
+
 let otLinesPass = -1;
 let otLinesShooter = -1;
 let otLines = 0;
@@ -3597,6 +3638,7 @@ function integrateSkater(
   dt: number,
 ): void {
   if (heldBody(s.id)) return;
+  noteAiMotor(s.id, burst, mag, skateStats(s, burst && !s.backskate).cap, 0);
   if (s.poke > 0) {
     s.poke = Math.max(0, s.poke - dt);
     if (s.poke === 0) divePokeRoll.delete(s.id);
@@ -3718,6 +3760,7 @@ function integrateSkater(
   // Pace above 16 is a full-charge board pass. Do not ease off a sprint to meet it.
   const boardSprint = catchPace !== null && catchPace > 16;
   if (catchPace !== null && !boardSprint) cap = Math.min(cap, Math.max(cap * 0.94, catchPace));
+  let appliedAccel = 0;
   if (!skillPlant && mag > 0.12) {
     const inv = 1 / mag;
     let dx = wx * inv;
@@ -3732,6 +3775,7 @@ function integrateSkater(
     const turnSpd = 0.8 + Math.min(1, speed / 7);
     if (!stance && s.kind !== "goalie") s.yaw = turnToward(s.yaw, dx, dz, TURN * turnMul * turnSpd, dt);
     const a = stats.accel * (skatingBurst ? 1.35 : 1) * mag * (catchPace !== null && !boardSprint ? 0.7 : 1);
+    appliedAccel = a;
     s.vx += dx * a * dt;
     s.vz += dz * a * dt;
     if (speed > 0.8) {
@@ -3775,6 +3819,7 @@ function integrateSkater(
 
   resistAttackingBlue(s, dt, cap, skatingBurst, wx, mag);
 
+  noteAiMotor(s.id, burst, mag, cap, appliedAccel);
   if (s.id === world.userId) {
     keepSkillHitFacing(s);
     keepSkillPokeFacing(s);
@@ -5713,7 +5758,44 @@ function thinkShootoutCarry(s: Skater): CarrierWish {
   return shootoutArcWish(s, attack, tx, tz, mag, burst);
 }
 
+function cpuStallDue(s: Skater, pressure: number): boolean {
+  if (s.side !== "away" || s.id === world.userId || s.kind === "goalie") return false;
+  if (!carrierInOffensiveZone(s)) return false;
+  if (pressure < 2.35) return false;
+  const age = cpuCarryAge();
+  const limit = s.kind === "defense" ? CPU_STALL_D : CPU_STALL_FORWARD;
+  if (age < limit) return false;
+  const slow = Math.hypot(s.vx, s.vz) < CPU_DALLY_SPEED;
+  return s.kind === "defense" || slow || Math.abs(s.z) >= 6.2;
+}
+
+function cpuStallWish(s: Skater, attack: number, distMouth: number): CarrierWish | null {
+  const mate = bestPassTarget(s, attack, 0);
+  if (mate) {
+    const md = Math.hypot(mate.x - s.x, mate.z - s.z);
+    if (md > 3.2 && md < 18 && world.time - world.lastPass > 1.15 && aiPass(s, mate)) {
+      return { wx: 0, wz: 0, mag: 0.2, burst: false };
+    }
+  }
+  const idle = userIdle();
+  const shootOk =
+    Math.random() <
+    (idle ? 0.52 : 0.28) + cpuMul("off") * (idle ? 0.5 : 0.72) + (whiffHot() ? 0.42 : 0);
+  if (
+    shootOk &&
+    world.time - world.lastShoot > 0.55 &&
+    distMouth < 14 &&
+    distMouth > 1.15 &&
+    Math.abs(s.z) < 12
+  ) {
+    shootAtNet(s);
+    return { wx: 0, wz: 0, mag: 0.15, burst: false };
+  }
+  return null;
+}
+
 function thinkCarrier(s: Skater): CarrierWish {
+  ensureCpuCarryClock();
   if (decidedShootoutShooter(s)) return { wx: 0, wz: 0, mag: 0, burst: false };
   if (shootoutCpuShooter(s)) return thinkShootoutCarry(s);
   const attack = attackDir(s.side);
@@ -5725,6 +5807,11 @@ function thinkCarrier(s: Skater): CarrierWish {
   if (s.side === "away" && s.id !== world.userId) {
     const rushWish = thinkCpuRush(s, attack, mouth, distMouth);
     if (rushWish) return rushWish;
+  }
+
+  if (cpuStallDue(s, pressure)) {
+    const stall = cpuStallWish(s, attack, distMouth);
+    if (stall) return stall;
   }
 
   if (
@@ -6108,7 +6195,9 @@ function namedReceiverOwnsPass(): boolean {
   const named = world.skaters[world.lastPassTo];
   if (!named || named.kind === "goalie") return false;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
-  if (!passer || named.side !== passer.side || named.id === passer.id) return false;
+  if (!passer || named.side !== passer.side) return false;
+  // A self target owns this pass. A passer who is not the target still does not.
+  if (named.id === passer.id && !selfBoardShooter(named)) return false;
   if (!teamPassLive(named.side)) return false;
   return !passClearlyMissed(named);
 }
@@ -6141,6 +6230,265 @@ function stayOnPassGap(s: Skater): { gap: number; t: number } {
     }
   }
   return { gap, t: at };
+}
+
+/** How long a new intercept heading is ignored after he starts skating at one. */
+const INTERCEPT_COMMIT_S = 0.4;
+/** Speed toward the stored point that blocks a full re-plan. */
+const INTERCEPT_SUBSTANTIAL = 6;
+
+type PassIntercept = {
+  tx: number;
+  tz: number;
+  since: number;
+  ux: number;
+  uz: number;
+  passAt: number;
+};
+
+const passIntercepts = new Map<number, PassIntercept>();
+let passInterceptFrame = Number.NaN;
+let passInterceptPrimary = -1;
+
+function clearPassIntercepts(): void {
+  passIntercepts.clear();
+  passInterceptFrame = Number.NaN;
+  passInterceptPrimary = -1;
+}
+
+function interceptLive(): { side: "home" | "away" } | null {
+  if (teamPassLive("home")) return { side: "home" };
+  if (teamPassLive("away")) return { side: "away" };
+  return null;
+}
+
+function puckTravel(): { ux: number; uz: number; spd: number } {
+  const puck = world.puck;
+  const spd = Math.hypot(puck.vx, puck.vz);
+  if (spd < 0.05) return { ux: 1, uz: 0, spd: 0 };
+  return { ux: puck.vx / spd, uz: puck.vz / spd, spd };
+}
+
+function speedToward(s: Skater, tx: number, tz: number): number {
+  const dx = tx - s.x;
+  const dz = tz - s.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.05) return 0;
+  return (s.vx * dx + s.vz * dz) / dist;
+}
+
+function aimAngle(ax: number, az: number, bx: number, bz: number): number {
+  const am = Math.hypot(ax, az);
+  const bm = Math.hypot(bx, bz);
+  if (am < 0.15 || bm < 0.15) return 0;
+  const dot = (ax * bx + az * bz) / (am * bm);
+  return Math.acos(Math.max(-1, Math.min(1, dot)));
+}
+
+/**
+ * Point on the coast that he can reach without cutting back toward center.
+ * Samples stay on the puck path. Heading breaks a tie. |z| is not a bonus.
+ */
+function interceptPoint(s: Skater): { x: number; z: number; late: number } {
+  const puck = world.puck;
+  const travel = puckTravel();
+  if (travel.spd < 1.2) {
+    const held = clampPassMeet(puck.x, puck.z);
+    return { x: held.tx, z: held.tz, late: 0 };
+  }
+  const drag = puckDrag();
+  const skate = 9;
+  const vel = Math.hypot(s.vx, s.vz);
+  let bestX = puck.x;
+  let bestZ = puck.z;
+  let bestLate = 0;
+  let bestScore = Infinity;
+  for (let i = 0; i <= 22; i++) {
+    const t = i * 0.08;
+    const coast = (travel.spd / drag) * (1 - Math.exp(-drag * t));
+    const rawX = puck.x + travel.ux * coast;
+    const rawZ = puck.z + travel.uz * coast;
+    const held = clampPassMeet(rawX, rawZ);
+    const dx = held.tx - s.x;
+    const dz = held.tz - s.z;
+    const dist = Math.hypot(dx, dz);
+    const late = dist / skate - t;
+    let align = 0.2;
+    if (vel > 2.2 && dist > 0.35) align = (s.vx * dx + s.vz * dz) / (vel * dist);
+    const offPath = Math.hypot(held.tx - rawX, held.tz - rawZ);
+    const score = Math.max(0, late) * 3.1 + (1 - align) * 1.85 + offPath * 0.8;
+    if (score < bestScore) {
+      bestScore = score;
+      bestX = held.tx;
+      bestZ = held.tz;
+      bestLate = late;
+    }
+  }
+  return { x: bestX, z: bestZ, late: bestLate };
+}
+
+/** Lower is better. Path proximity and the way he is already skating. Center ice is not a bonus. */
+function interceptPlanScore(s: Skater, tx: number, tz: number): number {
+  const flight = passFlightLine(tx, tz);
+  const body = passFlightLine(s.x, s.z);
+  const dx = tx - s.x;
+  const dz = tz - s.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const spd = Math.hypot(s.vx, s.vz);
+  const align = spd > 1.4 ? (s.vx * dx + s.vz * dz) / (spd * dist) : 0.25;
+  const off = body.perp * (align > 0.55 ? 0.28 : 0.9);
+  return flight.perp * 2.5 + off + Math.max(0, -flight.along) * 1.6 + (1 - align) * 4.4 + dist * 0.035;
+}
+
+function interceptBypassed(s: Skater): boolean {
+  const body = passFlightLine(s.x, s.z);
+  const dist = Math.hypot(s.x - world.puck.x, s.z - world.puck.z);
+  return body.spd > 1 && body.along < -1.2 && dist > 2.4;
+}
+
+function puckAboutToBeReached(exceptId: number): boolean {
+  const puck = world.puck;
+  for (const o of world.skaters) {
+    if (o.id === exceptId || o.kind === "goalie") continue;
+    const dx = puck.x - o.x;
+    const dz = puck.z - o.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 2.1) continue;
+    const closing = (o.vx * dx + o.vz * dz) / (dist || 1);
+    if (dist < 1.15 || (dist < 1.75 && closing > 1.5)) return true;
+  }
+  return false;
+}
+
+function closingOnIntercept(s: Skater, tx: number, tz: number, late: number): boolean {
+  if (late > 1.15) return false;
+  const spd = Math.hypot(s.vx, s.vz);
+  if (spd < 3.2) return false;
+  const towardMeet = speedToward(s, tx, tz);
+  if (towardMeet < 3.2 || towardMeet / spd < 0.55) return false;
+  const body = passFlightLine(s.x, s.z);
+  if (body.perp < 3.2) return true;
+  const travel = puckTravel();
+  const along = Math.max(0, Math.min(body.along, 30));
+  const nearX = world.puck.x + travel.ux * along;
+  const nearZ = world.puck.z + travel.uz * along;
+  return speedToward(s, nearX, nearZ) > 2.6;
+}
+
+/**
+ * Stick the intercept while this pass is untouched.
+ * A bypass promotes the next skater and leaves the point he is already skating at.
+ * A full re-plan needs a clearly better path point and no real speed at the old one.
+ * The first 0.4 s ignores a new heading unless someone else is on the puck or the
+ * path itself turns hard.
+ */
+function refreshPassIntercepts(): void {
+  if (passInterceptFrame === world.time) return;
+  passInterceptFrame = world.time;
+  const live = interceptLive();
+  if (!live) {
+    if (passIntercepts.size > 0) replayTrajectoryInvalid = true;
+    passIntercepts.clear();
+    passInterceptPrimary = -1;
+    return;
+  }
+  const passAt = world.lastPass;
+  const travel = puckTravel();
+  for (const [id, rec] of passIntercepts) {
+    if (rec.passAt !== passAt) {
+      replayTrajectoryInvalid = true;
+      passIntercepts.delete(id);
+    }
+  }
+  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
+  type Row = { s: Skater; x: number; z: number; late: number; score: number; heldScore: number };
+  const rows: Row[] = [];
+  for (const s of world.skaters) {
+    if (s.side !== live.side || !cpuCanChase(s)) continue;
+    if (passer && s.id === passer.id) continue;
+    if (interceptBypassed(s)) {
+      passIntercepts.delete(s.id);
+      continue;
+    }
+    const meet = interceptPoint(s);
+    const held = passIntercepts.get(s.id);
+    const freshScore = interceptPlanScore(s, meet.x, meet.z);
+    const score = held ? interceptPlanScore(s, held.tx, held.tz) : freshScore;
+    const tracking = closingOnIntercept(s, meet.x, meet.z, meet.late);
+    if (!held && meet.late > 1.25 && !tracking) continue;
+    rows.push({ s, x: meet.x, z: meet.z, late: meet.late, score: freshScore, heldScore: score });
+  }
+  rows.sort((a, b) => a.heldScore - b.heldScore || a.s.id - b.s.id);
+  passInterceptPrimary = rows.length ? rows[0]!.s.id : -1;
+  const keep = new Set<number>();
+  for (const row of rows) {
+    const primary = row.s.id === passInterceptPrimary;
+    const tracking = closingOnIntercept(row.s, row.x, row.z, row.late);
+    const held = passIntercepts.get(row.s.id);
+    const body = passFlightLine(row.s.x, row.s.z);
+    const onPath = body.perp < 4.2 && body.along > -1.5 && body.along < 16;
+    if (!held && !tracking && !(primary && onPath)) continue;
+    if (!held) {
+      passIntercepts.set(row.s.id, {
+        tx: row.x,
+        tz: row.z,
+        since: world.time,
+        ux: travel.ux,
+        uz: travel.uz,
+        passAt,
+      });
+      keep.add(row.s.id);
+      continue;
+    }
+    keep.add(row.s.id);
+    const age = world.time - held.since;
+    const inWindow = age < INTERCEPT_COMMIT_S;
+    const toward = speedToward(row.s, held.tx, held.tz);
+    const substantial = toward > INTERCEPT_SUBSTANTIAL;
+    const dirDot = travel.spd > 0.4 ? travel.ux * held.ux + travel.uz * held.uz : 1;
+    const dramatic = travel.spd < 2.2 || dirDot < 0.55;
+    const arriving = puckAboutToBeReached(row.s.id);
+    const oldFlight = passFlightLine(held.tx, held.tz);
+    const stillOnPath = oldFlight.perp < 2.6 && oldFlight.along > -1.2 && toward > 1.2;
+    if (stillOnPath && !dramatic) continue;
+    const freshToward = speedToward(row.s, row.x, row.z);
+    const ang = aimAngle(row.s.vx, row.s.vz, row.x - row.s.x, row.z - row.s.z);
+    const better = row.heldScore - row.score > 1.8;
+    const slide = toward < 1.2 && freshToward > 2.5 && ang < 0.7;
+    if (inWindow && !dramatic && !arriving) {
+      if (slide) {
+        held.tx = row.x;
+        held.tz = row.z;
+      }
+      continue;
+    }
+    if (substantial && !better && !dramatic && !arriving) {
+      if (slide) {
+        held.tx = row.x;
+        held.tz = row.z;
+      }
+      continue;
+    }
+    const reversing = ang > 0.9 && freshToward < 1;
+    if (reversing && !dramatic && !arriving) continue;
+    if (!(better || dramatic || arriving || slide)) continue;
+    held.tx = row.x;
+    held.tz = row.z;
+    held.since = world.time;
+    held.ux = travel.ux;
+    held.uz = travel.uz;
+  }
+  for (const id of passIntercepts.keys()) {
+    if (!keep.has(id)) passIntercepts.delete(id);
+  }
+}
+
+/** Committed path point, when this skater is still an interceptor on the live pass. */
+function passInterceptAim(s: Skater): { tx: number; tz: number } | null {
+  refreshPassIntercepts();
+  const rec = passIntercepts.get(s.id);
+  if (!rec || rec.passAt !== world.lastPass) return null;
+  return { tx: rec.tx, tz: rec.tz };
 }
 
 let otMeetFrame = Number.NaN;
@@ -7083,6 +7431,17 @@ function ozFormationAnchor(s: Skater, holder: Skater | null, ourPassFlight: bool
   if (!passer || passer.side !== "away" || passer.kind === "goalie") return null;
   if (world.puck.x * attackDir("away") <= BLUE_X + BLUE_LINE_W * 0.5 - 0.05) return null;
   return passer;
+}
+
+function cpuCarrierDallying(holder: Skater | null): boolean {
+  if (!holder || holder.side !== "away" || holder.id !== cpuCarryId) return false;
+  if (!carrierInOffensiveZone(holder)) return false;
+  if (oddManTriangleRush(holder)) return false;
+  const slow = Math.hypot(holder.vx, holder.vz) < CPU_DALLY_SPEED;
+  if (!slow) return false;
+  const age = cpuCarryAge();
+  if (holder.kind === "defense" && age > CPU_DALLY_D) return true;
+  return age > CPU_DALLY_ANY;
 }
 
 let cornerFrame = Number.NaN;
@@ -9319,17 +9678,15 @@ type RailPt = { t: number; x: number; z: number; nx: number; nz: number };
 
 let railFrame = Number.NaN;
 let railCache: RailPt[] | null = null;
+let railExportDirty = false;
 
 /**
  * Where this loose board pass will be. A rim follows the glass. A bank uses
  * the stored outgoing velocity, otherwise reflectBoard at the next hit.
  * Samples are every tenth of a second out to four seconds.
  */
-function boardRailSamples(): RailPt[] | null {
-  if (railFrame === world.time) return railCache;
-  railFrame = world.time;
-  railCache = null;
-  if (!boardPassLoose()) return null;
+/** Geometry only. Does not touch the rim meter. */
+function simulateBoardRail(): RailPt[] {
   const puck = world.puck;
   const pts: RailPt[] = [];
   let x = puck.x;
@@ -9408,6 +9765,15 @@ function boardRailSamples(): RailPt[] | null {
       z = hit.z - hit.nz * 0.2;
     }
   }
+  return pts;
+}
+
+function boardRailSamples(): RailPt[] | null {
+  if (railFrame === world.time) return railCache;
+  railFrame = world.time;
+  railCache = null;
+  if (!boardPassLoose()) return null;
+  const pts = simulateBoardRail();
   railCache = pts.length > 0 ? pts : null;
   return railCache;
 }
@@ -9766,7 +10132,9 @@ function skateGoalieBehind(g: Skater, tx: number, tz: number, dt: number): void 
   const dx = via.tx - g.x;
   const dz = via.tz - g.z;
   const d = Math.hypot(dx, dz) || 1;
-  integrateSkater(g, dx / d, dz / d, d < 0.35 ? 0.45 : 1, true, dt);
+  const behindMag = d < 0.35 ? 0.45 : 1;
+  noteAiTarget(g.id, via.tx, via.tz, behindMag, true, "chase_current", null, { x: via.tx, z: via.tz });
+  integrateSkater(g, dx / d, dz / d, behindMag, true, dt);
   orientGoalieOut(g, dt);
   keepInBowl(g);
 }
@@ -9996,6 +10364,7 @@ function blendCarrierAvoidance(
 }
 
 function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; burst: boolean } {
+  ensureCpuCarryClock();
   if (decidedShootoutShooter(s)) return { wx: 0, wz: 0, mag: 0, burst: false };
   const bitten = dekeMissWish(s);
   if (bitten) return bitten;
@@ -10043,17 +10412,20 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
   let stickChase = false;
   let matePuckChase = false;
   let loosePassChase = false;
+  let markedPrimary = false;
   let pointReceive = false;
   let retrieving = false;
   let faceoffDHold = false;
   let faceoffDChase = false;
   let oneTimerMeet = false;
+  let passIntercept = false;
   let openEnd: 1 | -1 | 0 = 0;
   let userPress: "on" | "peel" | "hold" | null = null;
   const endJob = endChaseJob(s, holder, passToMe);
   if (endJob) {
     wrapDeep = true;
     openEnd = endJob.end;
+    markedPrimary = true;
   }
 
   let steered = false;
@@ -10364,6 +10736,7 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
       (homeLoose
         ? flight.perp <= 3.8 && flight.along > -2.6 && dPuck < 14
         : dPuck < 18 && coversLooseSide(s, puck.z));
+    if (best) markedPrimary = true;
     if (covered || slides || best) {
       const meet = ontoPassPuck(s);
       tx = meet.x;
@@ -10386,6 +10759,7 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     !wrapDeep &&
     nearestHomePassChaser() === s.id
   ) {
+    markedPrimary = true;
     const spot = ontoPassPuck(s);
     tx = spot.x;
     tz = spot.z;
@@ -11164,7 +11538,13 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     mag = Math.max(mag, dist > 2.2 ? 0.98 : 0.6);
     burst = true;
   }
-  if (cornerHold) {
+  if (cornerHold && holder && cpuCarrierDallying(holder)) {
+    cornerCalm.delete(s.id);
+    const pace = Math.min(1, cpuMul("off"));
+    mag = Math.max(mag, (dist > 1.2 ? 0.86 : 0.45) * pace);
+    burst = false;
+    cornerSettled = false;
+  } else if (cornerHold) {
     const rigid = s.kind === "defense";
     const calmIn = rigid ? 0.55 : 1.05;
     const calmOut = rigid ? 0.95 : 1.9;
@@ -11251,7 +11631,7 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
         ? 0.08
         : openEnd !== 0 || retrieving || stickChase
         ? 0.12
-        : passToMe || oneTimerMeet || matePuckChase || loosePassChase || pointReceive
+        : passToMe || oneTimerMeet || matePuckChase || loosePassChase || pointReceive || passIntercept
           ? 0.06
           : rushJoin
             ? 0.1
@@ -11264,6 +11644,63 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
                   : dist < 2
                     ? 0.55
                     : 1;
+  let interceptT: number | null = null;
+  let interceptPos: { x: number; z: number } | null = null;
+  const meeting =
+    passIntercept ||
+    oneTimerMeet ||
+    pointReceive ||
+    passToMe ||
+    retrieving ||
+    wrapDeep ||
+    stickChase ||
+    matePuckChase ||
+    loosePassChase ||
+    faceoffDChase;
+  if (meeting) {
+    if (passIntercept) {
+      const aim = passInterceptAim(s);
+      if (aim) interceptPos = { x: aim.tx, z: aim.tz };
+    }
+    const meet = ontoPassPuck(s);
+    if (!interceptPos) interceptPos = { x: meet.x, z: meet.z };
+    interceptT = meet.t;
+  }
+  noteAiTarget(
+    s.id,
+    c.tx,
+    c.tz,
+    mag,
+    burst,
+    looseDecisionReason({
+      passIntercept,
+      oneTimerMeet,
+      pointReceive,
+      passToMe,
+      retrieving,
+      wrapDeep,
+      stickChase,
+      matePuckChase,
+      loosePassChase,
+      faceoffDChase,
+      faceoffDHold,
+      userPress,
+      netCrash,
+      rushJoin,
+      cornerHold,
+      shapeHold,
+      breakoutHold,
+      ozHoldSkate,
+      stackHold,
+      wallChase,
+      depthHold,
+      burst,
+      dist,
+    }),
+    interceptT,
+    interceptPos,
+    markedPrimary || passToMe || (passIntercept && passInterceptPrimary === s.id),
+  );
   return {
     wx: dx / dist + rep.x * rw,
     wz: dz / dist + rep.z * rw,
@@ -11699,6 +12136,17 @@ function skateGoalieTo(s: Skater, tx: number, tz: number, dt: number): void {
   const room = Math.hypot(Math.max(0, goalFrom - here), aimZ - s.z);
   let mag = d < 0.28 ? 0 : 1;
   if (room < 1.35) mag = Math.min(mag, Math.max(0, room / 1.35));
+  const loose = world.puck.owner === null;
+  noteAiTarget(
+    s.id,
+    aimX,
+    aimZ,
+    mag,
+    goalieOutOfCrease(s),
+    loose ? "chase_current" : "support_lane",
+    loose ? ontoPassPuck(s).t : null,
+    loose ? { x: aimX, z: aimZ } : null,
+  );
   integrateSkater(s, dx / d, dz / d, mag, goalieOutOfCrease(s), dt);
   const after = (s.x - mouth) * attack;
   if (goalFrom >= top - 0.08 && after > goalFrom) {
@@ -12949,6 +13397,286 @@ function allowWrapTuck(holder: Skater, g: Skater | undefined): boolean {
   return vacated && over && Math.random() < 0.58;
 }
 
+type LooseWish = { wx: number; wz: number; mag: number; burst: boolean };
+
+function looseTimeSinceRelease(): number {
+  if (world.puck.owner !== null) return 0;
+  const event = Math.max(world.lastPass, world.lastShoot, world.lastHitTime);
+  const fresh = event >= 0 && world.time - event <= 1 / 60 + 1e-4;
+  let at = puckReleasedAt;
+  if (at === null) at = event >= 0 ? event : world.time;
+  else if (fresh && event > at) at = event;
+  return Math.max(0, world.time - at);
+}
+
+function looseMag(dist: number): number {
+  return dist < 0.85 ? 0 : dist < 1.7 ? 0.22 : dist < 2.8 ? 0.48 : 0.92;
+}
+
+function interceptReachable(s: Skater, x: number, z: number, t: number): boolean {
+  if (!(t < 1)) return false;
+  const dist = Math.hypot(x - s.x, z - s.z);
+  const speed = Math.max(7.5, Math.hypot(s.vx, s.vz));
+  return dist <= speed * Math.max(t, 0.12) + 2.2;
+}
+
+function holdPrimaryLock(s: Skater, x: number, z: number, t: number): { x: number; z: number; t: number } {
+  const passAt = world.lastPass;
+  if (!primaryLooseLock || primaryLooseLock.id !== s.id || primaryLooseLock.passAt !== passAt) {
+    primaryLooseLock = { id: s.id, passAt, x, z, t };
+    return primaryLooseLock;
+  }
+  if (Math.hypot(x - primaryLooseLock.x, z - primaryLooseLock.z) > 3) {
+    primaryLooseLock.x = x;
+    primaryLooseLock.z = z;
+    primaryLooseLock.t = t;
+  }
+  return primaryLooseLock;
+}
+
+function keepAheadOfVelocity(s: Skater, tx: number, tz: number): { x: number; z: number } {
+  const sp = Math.hypot(s.vx, s.vz);
+  if (sp < 0.45) return { x: tx, z: tz };
+  const along = ((tx - s.x) * s.vx + (tz - s.z) * s.vz) / sp;
+  if (along >= 0.35) return { x: tx, z: tz };
+  const lead = Math.max(4, 0.35 - along);
+  const ice = resolveRink(s.x + (s.vx / sp) * lead, s.z + (s.vz / sp) * lead, s.radius);
+  return { x: ice.x, z: ice.z };
+}
+
+function pointAhead(s: Skater, x: number, z: number): boolean {
+  const sp = Math.hypot(s.vx, s.vz);
+  if (sp < 0.45) return true;
+  return (x - s.x) * s.vx + (z - s.z) * s.vz >= -0.05;
+}
+
+function trajectoryAimSamples(): { t: number; x: number; z: number; bounced: boolean }[] {
+  const rail = boardRailSamples();
+  if (rail && rail.length > 1) {
+    const out: { t: number; x: number; z: number; bounced: boolean }[] = [];
+    let bounced = false;
+    for (let i = 0; i < rail.length; i++) {
+      const p = rail[i]!;
+      if (p.t > 2 + 1e-6) break;
+      if (!bounced && i >= 2) {
+        const a = rail[i - 1]!;
+        const b = rail[i - 2]!;
+        const d1x = a.x - b.x;
+        const d1z = a.z - b.z;
+        const d2x = p.x - a.x;
+        const d2z = p.z - a.z;
+        const n1 = Math.hypot(d1x, d1z);
+        const n2 = Math.hypot(d2x, d2z);
+        if (n1 > 0.05 && n2 > 0.05 && (d1x * d2x + d1z * d2z) / (n1 * n2) < 0.72) bounced = true;
+      }
+      out.push({ t: p.t, x: p.x, z: p.z, bounced });
+    }
+    if (out.length > 0) return out;
+  }
+  return coastProjectedPuck();
+}
+
+function aheadOnCorrectSide(s: Skater): { x: number; z: number } {
+  const sp = Math.hypot(s.vx, s.vz);
+  const puck = world.puck;
+  const psp = Math.hypot(puck.vx, puck.vz);
+  let dx = 1;
+  let dz = 0;
+  if (sp > 0.8) {
+    dx = s.vx / sp;
+    dz = s.vz / sp;
+  } else if (psp > 0.4) {
+    dx = puck.vx / psp;
+    dz = puck.vz / psp;
+  }
+  const side = Math.sign(s.z) || Math.sign(puck.z) || 1;
+  let x = s.x + dx * 6;
+  let z = s.z + dz * 6;
+  if (z * side < 0) z = side * Math.max(2, Math.abs(s.z));
+  const ice = resolveRink(x, z, s.radius);
+  return { x: ice.x, z: ice.z };
+}
+
+function postBounceOrAhead(s: Skater): { x: number; z: number; t: number } {
+  const speed = Math.max(7.5, Math.hypot(s.vx, s.vz));
+  for (const p of trajectoryAimSamples()) {
+    if (!p.bounced) continue;
+    const dist = Math.hypot(p.x - s.x, p.z - s.z);
+    if (dist > speed * Math.max(p.t, 0.05) + 1.5) continue;
+    if (!pointAhead(s, p.x, p.z)) continue;
+    return { x: p.x, z: p.z, t: p.t };
+  }
+  const ahead = aheadOnCorrectSide(s);
+  return { x: ahead.x, z: ahead.z, t: 0.4 };
+}
+
+/** Distance was closing, then opened after the puck crossed this skater's x. Latches for the pass. */
+function primaryNearMiss(s: Skater): boolean {
+  const puck = world.puck;
+  const d = Math.hypot(s.x - puck.x, s.z - puck.z);
+  const prev = loosePuckDist.get(s.id);
+  const closing = looseClosing.get(s.id) === true;
+  const passed = (puck.x - s.x) * puck.vx > 0.15;
+  if (prev !== undefined && d > prev + 0.02 && closing && passed) {
+    looseMissId = s.id;
+    looseMissPass = world.lastPass;
+  }
+  looseClosing.set(s.id, prev !== undefined && d < prev - 0.015);
+  loosePuckDist.set(s.id, d);
+  return looseMissId === s.id && looseMissPass === world.lastPass;
+}
+
+function looseFramePlan(): LoosePlan {
+  if (loosePlanFrame === world.time && loosePlan) return loosePlan;
+  loosePlanFrame = world.time;
+  if (primaryLooseLock && primaryLooseLock.passAt !== world.lastPass) primaryLooseLock = null;
+  if (looseMissPass !== world.lastPass) {
+    looseMissId = -1;
+    looseMissPass = world.lastPass;
+    loosePuckDist.clear();
+    looseClosing.clear();
+  }
+  const rawId = world.puck.owner === null ? world.lastPassTo : null;
+  const primary = rawId !== null ? world.skaters[rawId] : undefined;
+  const primaryId = primary && primary.kind !== "goalie" ? primary.id : null;
+  let nearMiss = false;
+  let missAim: { x: number; z: number; t: number } | null = null;
+  const skater = primaryId !== null ? world.skaters[primaryId] : undefined;
+  if (skater) {
+    nearMiss = primaryNearMiss(skater);
+    if (nearMiss) missAim = postBounceOrAhead(skater);
+  }
+  loosePlan = { primaryId, timeSince: looseTimeSinceRelease(), nearMiss, missAim };
+  return loosePlan;
+}
+
+/** Read interceptors this frame already chose. Does not plan a new one. */
+function looseExtraId(primaryId: number | null): number | null {
+  if (passInterceptFrame === world.time) {
+    if (passInterceptPrimary >= 0 && passInterceptPrimary !== primaryId) return passInterceptPrimary;
+    for (const id of passIntercepts.keys()) {
+      if (id !== primaryId) return id;
+    }
+  }
+  if (otMeetFrame === world.time && otMeetId >= 0 && otMeetId !== primaryId) return otMeetId;
+  if (boardOtChaseFrame === world.time && boardOtChaseId >= 0 && boardOtChaseId !== primaryId) return boardOtChaseId;
+  return null;
+}
+
+function supportOrigin(primary: Skater, plan: LoosePlan): { x: number; z: number } {
+  if (plan.nearMiss && plan.missAim) return plan.missAim;
+  if (primaryLooseLock && primaryLooseLock.id === primary.id && primaryLooseLock.passAt === world.lastPass) {
+    return { x: primaryLooseLock.x, z: primaryLooseLock.z };
+  }
+  const meet = ontoPassPuck(primary);
+  return { x: meet.x, z: meet.z };
+}
+
+function supportLaneTarget(s: Skater, px: number, pz: number): { x: number; z: number } {
+  const role = s.kind === "defense" ? null : forwardRole(s);
+  let sign = 0;
+  let meters = 7;
+  if (s.kind === "defense") {
+    sign = defenseLaneSign(s) || (s.z >= pz ? 1 : -1);
+  } else if (role === "left") {
+    sign = wingRoleSign(s) || 1;
+  } else if (role === "right") {
+    sign = wingRoleSign(s) || -1;
+  } else if (role === "bumper") {
+    sign = wingRoleSign(s) || 1;
+    meters = 8;
+  } else {
+    sign = Math.sign(s.z - pz) || Math.sign(s.z) || 1;
+    meters = 6;
+  }
+  const place = (z: number) => resolveRink(px, z, s.radius);
+  let spot = place(pz + sign * meters);
+  if (Math.hypot(spot.x - px, spot.z - pz) >= 5.95) return { x: spot.x, z: spot.z };
+  for (const dir of [sign, -sign]) {
+    for (let m = 6; m <= 8.01; m += 0.5) {
+      const tried = place(pz + dir * m);
+      if (Math.hypot(tried.x - px, tried.z - pz) >= 5.95) return { x: tried.x, z: tried.z };
+    }
+  }
+  return { x: spot.x, z: spot.z };
+}
+
+function steerAt(s: Skater, tx: number, tz: number, mag: number, burst: boolean): LooseWish {
+  const dx = tx - s.x;
+  const dz = tz - s.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const rep = repulsion(s);
+  return { wx: dx / dist + rep.x * 0.06, wz: dz / dist + rep.z * 0.06, mag, burst };
+}
+
+function steerPrimary(s: Skater, wish: LooseWish, plan: LoosePlan): LooseWish {
+  const note = aiNotes.get(s.id);
+  const claim = exportCanClaim(s);
+  const forceBurst = plan.timeSince <= 1 && !claim;
+  let tx = note?.hasTarget ? note.targetX : s.x;
+  let tz = note?.hasTarget ? note.targetZ : s.z;
+  let interceptT = note?.interceptT ?? null;
+  let reason = note?.reason ?? "hold";
+  let effort = note?.effortSet ? note.effort : wish.mag;
+  let replaced = false;
+  if (plan.nearMiss && plan.missAim) {
+    tx = plan.missAim.x;
+    tz = plan.missAim.z;
+    interceptT = plan.missAim.t;
+    reason = "chase_current";
+    replaced = true;
+  } else if (
+    plan.timeSince < 0.8 &&
+    note?.hasTarget &&
+    interceptT !== null &&
+    interceptReachable(s, tx, tz, interceptT)
+  ) {
+    const lock = holdPrimaryLock(s, tx, tz, interceptT);
+    tx = lock.x;
+    tz = lock.z;
+    interceptT = lock.t;
+    effort = 1;
+    reason = Math.hypot(tx - s.x, tz - s.z) > 3 ? "burst_early" : "intercept";
+    replaced = true;
+  }
+  if (s.burst > 0 && !s.backskate && Math.hypot(s.vx, s.vz) > 0.45) {
+    const ahead = keepAheadOfVelocity(s, tx, tz);
+    if (Math.hypot(ahead.x - tx, ahead.z - tz) > 0.05) {
+      tx = ahead.x;
+      tz = ahead.z;
+      replaced = true;
+    }
+  }
+  const moved =
+    !note?.hasTarget || Math.hypot(tx - note.targetX, tz - note.targetZ) > 0.2 || (plan.nearMiss && plan.missAim !== null);
+  if (replaced && moved) {
+    noteAiTarget(s.id, tx, tz, effort, forceBurst || wish.burst, reason, interceptT, { x: tx, z: tz }, true);
+    return steerAt(s, tx, tz, wish.mag, wish.burst);
+  }
+  if (note) {
+    note.primary = true;
+    if (effort === 1) note.effort = 1;
+    if (forceBurst) note.burstRequested = true;
+    if (replaced) {
+      note.targetX = tx;
+      note.targetZ = tz;
+      note.reason = reason;
+      note.interceptT = interceptT;
+      note.interceptX = tx;
+      note.interceptZ = tz;
+    }
+  }
+  return wish;
+}
+
+function steerSupport(s: Skater, wish: LooseWish, origin: { x: number; z: number }): LooseWish {
+  const lane = supportLaneTarget(s, origin.x, origin.z);
+  const dist = Math.hypot(lane.x - s.x, lane.z - s.z);
+  const mag = looseMag(dist);
+  noteAiTarget(s.id, lane.x, lane.z, mag, wish.burst, "support_lane", null, null, false);
+  return steerAt(s, lane.x, lane.z, mag, wish.burst);
+}
+
 function thinkAi(s: Skater, dt: number): { wx: number; wz: number; mag: number; burst: boolean } {
   if (periodEndLive() || (s.kind === "goalie" && shootoutWinnerDecided())) {
     if (s.kind === "goalie") {
@@ -12960,6 +13688,7 @@ function thinkAi(s: Skater, dt: number): { wx: number; wz: number; mag: number; 
   if (decidedShootoutShooter(s)) return { wx: 0, wz: 0, mag: 0, burst: false };
   if (s.kind === "goalie") {
     thinkGoalie(s, dt);
+    if (!aiHasTarget(s.id)) noteAiWish(s, 0, 0, 0, false, "goalie");
     return { wx: 0, wz: 0, mag: 0, burst: false };
   }
   const drillCpu = cpuDrillShooter();
@@ -12974,8 +13703,14 @@ function thinkAi(s: Skater, dt: number): { wx: number; wz: number; mag: number; 
   const bitten = dekeMissWish(s);
   if (bitten) return bitten;
   if (s.dive > 0) return { wx: 0, wz: 0, mag: 0, burst: false };
-  if (world.puck.owner === s.id) return thinkCarrier(s);
-  return thinkWithoutPuck(s);
+  if (world.puck.owner === s.id) {
+    const wish = thinkCarrier(s);
+    if (!aiHasTarget(s.id)) noteAiWish(s, wish.wx, wish.wz, wish.mag, wish.burst, "carry");
+    return wish;
+  }
+  const loose = thinkWithoutPuck(s);
+  if (!aiHasTarget(s.id)) noteAiWish(s, loose.wx, loose.wz, loose.mag, loose.burst, "hold");
+  return loose;
 }
 
 function defendUserCarrier(s: Skater, holder: Skater): void {
@@ -16511,6 +17246,28 @@ function aimIsBoard(
   return !flatEnd && approach > 0.22;
 }
 
+/** Same corridor bankTarget uses for a teammate. The passer can stand in it too. */
+function boardReturnSkater(hit: BoardHit, ax: number, az: number, s: Skater): boolean {
+  const refl = reflectBoard(ax, az, hit.nx, hit.nz);
+  const rl = Math.hypot(refl.vx, refl.vz) || 1;
+  const rx = refl.vx / rl;
+  const rz = refl.vz / rl;
+  if (rx * hit.nx + rz * hit.nz > -0.05) return false;
+  const tx = s.x + s.vx * 0.24;
+  const tz = s.z + s.vz * 0.24;
+  const dx = tx - hit.x;
+  const dz = tz - hit.z;
+  const along = dx * rx + dz * rz;
+  if (along < 2.2 || along > 34) return false;
+  return Math.hypot(dx - rx * along, dz - rz * along) < 2.05;
+}
+
+/** User whose board pass reflects back through him. Teammates are not this. */
+function selfPassTargetId(s: Skater, ax: number, az: number, hit: BoardHit): number | null {
+  if (s.id !== world.userId || s.kind === "goalie") return null;
+  return boardReturnSkater(hit, ax, az, s) ? s.id : null;
+}
+
 function bankTarget(hit: BoardHit, ax: number, az: number, from: Skater): Skater | null {
   const refl = reflectBoard(ax, az, hit.nx, hit.nz);
   const rl = Math.hypot(refl.vx, refl.vz) || 1;
@@ -16532,7 +17289,9 @@ function bankTarget(hit: BoardHit, ax: number, az: number, from: Skater): Skater
       best = mate;
     }
   }
-  return best;
+  if (best) return best;
+  if (from.id === world.userId && from.kind !== "goalie" && boardReturnSkater(hit, ax, az, from)) return from;
+  return null;
 }
 
 function passCrossesCage(x: number, z: number, vx: number, vz: number): boolean {
@@ -16547,6 +17306,14 @@ function passCrossesCage(x: number, z: number, vx: number, vz: number): boolean 
 }
 
 const BOARD_RIDE_INSET = 0.16;
+
+/** Along-wall speed at the seat. The stored ride speed is kept. */
+function writeRideVelocity(tx: number, tz: number, speed: number): void {
+  const puck = world.puck;
+  const m = Math.hypot(tx, tz) || 1;
+  puck.vx = (tx / m) * speed;
+  puck.vz = (tz / m) * speed;
+}
 
 /** Along-board unit tangent from the live outward normal. Sign follows the puck's heading. */
 function rideTangent(
@@ -16590,16 +17357,15 @@ function seatOnRide(
   return { x: x + w.nx * push, z: z + w.nz * push, tx: tang.tx, tz: tang.tz };
 }
 
-function placeOnWall(dir: 1 | -1, speed: number): void {
+function placeOnWall(dir: 1 | -1, speed: number): boolean {
   const puck = world.puck;
   const seat = seatOnRide(puck.x, puck.z, puck.vx, puck.vz, dir);
   puck.x = seat.x;
   puck.z = seat.z;
   puck.y = PUCK_Y;
   puck.vy = 0;
-  const m = Math.hypot(seat.tx, seat.tz) || 1;
-  puck.vx = (seat.tx / m) * speed;
-  puck.vz = (seat.tz / m) * speed;
+  writeRideVelocity(seat.tx, seat.tz, speed);
+  return true;
 }
 
 function launchBank(
@@ -16682,12 +17448,44 @@ function rimLaunchVelocity(
   return { vx, vz, speed };
 }
 
-function armBoardRide(dir: 1 | -1, speed: number, glass: boolean): void {
+/**
+ * Perpendicular gap from the release to the wall named by nx, nz.
+ * A flat side or end uses that plane. A corner uses the radial gap to the glass.
+ */
+function boardReleasePerp(
+  from: { x: number; z: number },
+  nx: number,
+  nz: number,
+  hit: BoardHit | null,
+): number {
+  const n = Math.hypot(nx, nz) || 1;
+  const nnx = nx / n;
+  const nnz = nz / n;
+  if (Math.abs(nnz) >= 0.82 && Math.abs(nnx) < 0.35) {
+    const sign = nnz >= 0 ? 1 : -1;
+    return Math.max(0, sign * (RINK_W / 2) - sign * from.z);
+  }
+  if (Math.abs(nnx) >= 0.92 && Math.abs(nnz) < 0.35) {
+    const sign = nnx >= 0 ? 1 : -1;
+    return Math.max(0, sign * (RINK_L / 2) - sign * from.x);
+  }
+  if (hit) return Math.max(0, (hit.x - from.x) * hit.nx + (hit.z - from.z) * hit.nz);
+  return nearestBoards(from.x, from.z).dist;
+}
+
+function armBoardRide(
+  dir: 1 | -1,
+  speed: number,
+  glass: boolean,
+  _selfTo: number | null = null,
+  releasePerp = Number.POSITIVE_INFINITY,
+): void {
   // 5.2s was the rail for a fixed 19.5 m/s rim. A harder pass keeps it longer.
   const life = Math.min(7.5, 5.2 * (speed / 19.5));
-  boardRide = { dir, speed, until: world.time + life, phase: "seek", glass };
+  boardRide = { dir, speed, until: world.time + life, phase: "seek", glass, releasePerp };
   boardPassIntent = "rim";
   dampCheckedPassRide();
+  // A rim names nobody. A clear target still counts as the passer's own shot.
   world.lastPassTo = null;
   world.oneTimerUntil = world.time + 2.2;
   world.oneTimerArmed = false;
@@ -16706,7 +17504,15 @@ function launchBoardRim(
 ): void {
   const flight = rimLaunchVelocity(s, ax, az, nx, nz);
   launchPass(s, flight.vx, flight.vz, 0.02);
-  armBoardRide(dir, flight.speed, false);
+  const from = passOrigin(s);
+  const hit = rayBoard(from.x, from.z, ax, az, 80);
+  armBoardRide(
+    dir,
+    flight.speed,
+    false,
+    hit ? selfPassTargetId(s, ax, az, hit) : null,
+    boardReleasePerp(from, nx, nz, hit),
+  );
 }
 
 /**
@@ -16809,7 +17615,13 @@ function launchGlassRide(
     wall,
   });
   if (heightProfile) heightProfile.kind = "glassRide";
-  armBoardRide(dir, flight.speed, true);
+  armBoardRide(
+    dir,
+    flight.speed,
+    true,
+    hit ? selfPassTargetId(s, ax, az, hit) : null,
+    boardReleasePerp(from, nx, nz, hit),
+  );
   if (heightProfile && boardRide?.glass) {
     const pass01 =
       chargedPassPower === null ? 0 : pass01FromMps(chargedPassPower, s.kind === "goalie");
@@ -16826,7 +17638,7 @@ function launchBoardCarom(s: Skater, ax: number, az: number, hit: BoardHit): voi
   launchPass(s, vx, vz, bankContactVy(from.x, from.z, vx, vz, 0.03));
   boardPassIntent = "carom";
   dampCheckedPassRide();
-  world.lastPassTo = null;
+  world.lastPassTo = selfPassTargetId(s, ax, az, hit);
   world.oneTimerUntil = world.time + 2.2;
   world.oneTimerArmed = false;
   world.oneTimerSlap = false;
@@ -16849,7 +17661,7 @@ function launchSaucerBoard(s: Skater, ax: number, az: number, hit: BoardHit): vo
   });
   boardPassIntent = "carom";
   dampCheckedPassRide();
-  world.lastPassTo = null;
+  world.lastPassTo = selfPassTargetId(s, ax, az, hit);
   world.oneTimerUntil = world.time + 2.2;
   world.oneTimerArmed = false;
   world.oneTimerSlap = false;
@@ -16964,14 +17776,13 @@ function userBoardPass(s: Skater, ax: number, az: number, saucer = false, lock =
 }
 
 /** Seat xz on the glass and keep the ride speed. Leaves y alone. */
-function seatGlassRide(dir: 1 | -1, speed: number): void {
+function seatGlassRide(dir: 1 | -1, speed: number): boolean {
   const puck = world.puck;
   const seat = seatOnRide(puck.x, puck.z, puck.vx, puck.vz, dir);
   puck.x = seat.x;
   puck.z = seat.z;
-  const m = Math.hypot(seat.tx, seat.tz) || 1;
-  puck.vx = (seat.tx / m) * speed;
-  puck.vz = (seat.tz / m) * speed;
+  writeRideVelocity(seat.tx, seat.tz, speed);
+  return true;
 }
 
 const ICE_GLIDE_EXIT_S = 5;
@@ -17138,6 +17949,7 @@ function settleBoardPass(): void {
     puck.vx = vx;
     puck.vz = vz;
     noteLooseBoardHit(vx0, vz0, vx, vz, w.nx, w.nz, vx0 * w.nx + vz0 * w.nz);
+    noteExportBounce(bounceWallName(w.nx, w.nz), puck.x, puck.z);
     boardBank = null;
     boardRide = null;
     boardHitStep = true;
@@ -17146,7 +17958,12 @@ function settleBoardPass(): void {
   if (boardRide?.phase === "seek" && pressed) {
     boardRide.phase = "glide";
     noteRimTouch();
-    if (!boardRide.glass) placeOnWall(boardRide.dir, boardRide.speed);
+    let seated = true;
+    if (!boardRide.glass) seated = placeOnWall(boardRide.dir, boardRide.speed);
+    if (seated && !boardHitStep) {
+      const wSeat = nearestBoards(puck.x, puck.z);
+      noteExportBounce(bounceWallName(wSeat.nx, wSeat.nz), puck.x, puck.z);
+    }
   }
 }
 
@@ -17946,9 +18763,11 @@ function oneTimerReceiver(): Skater | null {
   if (world.time - world.lastPass > 2.2) return null;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
   if (!passer || passer.side !== "home") return null;
+  // The user already has his own board pass on his stick. That is the shot.
+  if (selfBoardShooter(passer) && world.puck.owner === passer.id) return passer;
   if (world.lastPassTo !== null) {
     const t = world.skaters[world.lastPassTo];
-    if (t && t.side === "home" && t.kind !== "goalie" && t.id !== passer.id) return t;
+    if (t && t.side === "home" && t.kind !== "goalie" && (t.id !== passer.id || selfBoardShooter(t))) return t;
   }
   if (world.oneTimerArmed && world.lastPassTo === null) {
     const id = oneTimerMeetId();
@@ -17970,7 +18789,8 @@ function oneTimerReceiver(): Skater | null {
 
 /**
  * A tape one-timer ends at 2.2s. A board pass can still be live after that,
- * until the 3s cap or a boards hit that is not itself the pass.
+ * until the board cap or a boards hit that is not itself the pass.
+ * A self rim uses 3.6s. Bank and carom, including a self bank or carom, stay at 3s.
  */
 function boardOneTimerHeld(): boolean {
   return boardPassLoose();
@@ -17978,11 +18798,51 @@ function boardOneTimerHeld(): boolean {
 
 /** Failed board one-timers drop the shoot latch after this long, even on the glass. */
 const BOARD_ONE_TIMER_CAP = 3;
+/** Self rim only. The user passed it and is the shooter. */
+const BOARD_SELF_RIM_ONE_TIMER_CAP = 3.6;
+
+/**
+ * The user passed this bank, carom, or rim and is the shooter.
+ * A bank aimed at a teammate is not this. A rim or carom names nobody, so the
+ * passer is the self target. Tape passes never set boardPassIntent.
+ */
+function selfBoardShooter(s: Skater): boolean {
+  if (s.id !== world.userId || s.side !== "home" || s.kind === "goalie") return false;
+  if (boardPassIntent !== "rim" && boardPassIntent !== "bank" && boardPassIntent !== "carom") return false;
+  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
+  if (!passer || passer.id !== s.id) return false;
+  if (boardPassIntent === "bank") return world.lastPassTo === s.id;
+  return world.lastPassTo === null || world.lastPassTo === s.id;
+}
+
+function selfRimOneTimer(): boolean {
+  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
+  return !!passer && boardPassIntent === "rim" && selfBoardShooter(passer);
+}
+
+/**
+ * The board pass has reached the glass. Until then the outgoing pass stays a
+ * teammate one-timer. A rim still seeking the wall, a bank that has not
+ * redirected, or a carom still in open ice is not ready.
+ */
+function selfBoardShotReady(s: Skater): boolean {
+  if (!selfBoardShooter(s)) return false;
+  if (boardPassIntent === "rim" && boardRide?.phase === "seek") return false;
+  if (boardPassIntent === "bank" && boardBank) return false;
+  if (boardPassIntent === "carom" && passBoardHits <= 0 && nearestBoards(world.puck.x, world.puck.z).dist > 1.6)
+    return false;
+  return true;
+}
+
+function boardOneTimerAge(): number {
+  const start = oneTimerArmedAt >= 0 ? Math.max(world.lastPass, oneTimerArmedAt) : world.lastPass;
+  return world.time - start;
+}
 
 function boardOneTimerExpired(): boolean {
   if (!world.oneTimerArmed) return false;
-  const start = oneTimerArmedAt >= 0 ? Math.max(world.lastPass, oneTimerArmedAt) : world.lastPass;
-  return world.time - start > BOARD_ONE_TIMER_CAP;
+  const cap = selfRimOneTimer() ? BOARD_SELF_RIM_ONE_TIMER_CAP : BOARD_ONE_TIMER_CAP;
+  return boardOneTimerAge() > cap;
 }
 
 /** Drop the armed one-timer. clearUntil also kills the pass window so a later shot is not one. */
@@ -18094,7 +18954,8 @@ export function boardOneTimerChaseId(): number {
   if (boardOtChaseFrame === world.time) return boardOtChaseId;
   boardOtChaseFrame = world.time;
   boardOtChaseId = -1;
-  if (!world.oneTimerArmed || !boardPassLoose() || boardOneTimerExpired()) return -1;
+  // Teammate chase keeps the 3s cap. A self rim shot may still be live until 3.6s.
+  if (!world.oneTimerArmed || !boardPassLoose() || boardOneTimerAge() > BOARD_ONE_TIMER_CAP) return -1;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
   if (!passer || passer.side !== "home") return -1;
   const samples = boardRailSamples();
@@ -20755,10 +21616,10 @@ const CHECK_POSE = 0.22;
 // A referee hit during any of those poses goes back to absorb, then knockout,
 // then recover. Referee struck falls at REF_CHECK_RATE. For CELEB_CHECK_WINDOW
 // after a goal, a celebrating opponent uses the wider user reach below.
-const USER_CHECK_REACH = 1.5;
-const USER_CHECK_LAT = 0.9;
+const USER_CHECK_REACH = 1.75;
+const USER_CHECK_LAT = 0.5;
 const USER_CHECK_AHEAD = -0.2;
-const USER_CHECK_CAP = 1.7;
+const USER_CHECK_CAP = 1.95;
 const CHECK_REHIT_S = 0.3;
 const REF_CHECK_RATE = 2.2;
 const CELEB_CHECK_WINDOW = 2;
@@ -21585,7 +22446,7 @@ function applyUserHit(user: Skater): boolean {
   const ui = useGame.getState();
   const stance = user.backskate;
   const band = userCheckMetrics(user);
-  const tumbleP = stance ? 0.4 : 0.3;
+  const tumbleP = 0.25;
   const best: { s: Skater | null; r: Referee | null; ahead: number; lat: number } = {
     s: null,
     r: null,
@@ -21776,7 +22637,7 @@ function applyHit(user: Skater): boolean {
     if (lane.ok) {
       connected = true;
       landed = true;
-      layDownSkater(s, fx, fz, user.vx, user.vz, user.backskate ? 0.4 : 0.3, user);
+      layDownSkater(s, fx, fz, user.vx, user.vz, 0.25, user);
       if (world.puck.owner === s.id && !userStickCommitHolds(s.id)) spillCheckedPuck(s, user);
       else if (
         world.puck.owner === null &&
@@ -22129,12 +22990,16 @@ function containPuckBoards(puck: Puck): boolean {
   }
   // A glass ride joins the rail instead of bouncing. Height stays on the profile.
   if (puck === world.puck && boardRide?.glass && heightProfile) {
-    if (boardRide.phase === "seek") {
+    const seating = boardRide.phase === "seek";
+    if (seating) {
       boardRide.phase = "glide";
       noteRimTouch();
     }
-    seatGlassRide(boardRide.dir, boardRide.speed);
-    return false;
+    const stayed = seatGlassRide(boardRide.dir, boardRide.speed);
+    if (stayed) {
+      if (seating) noteExportBounce(bounceWallName(hit.nx, hit.nz), puck.x, puck.z);
+      return false;
+    }
   }
   if (!steppingGhost && drillFromPass && world.drillShot && Math.abs(hit.nz) >= Math.abs(hit.nx)) {
     drillPassSide = true;
@@ -22160,6 +23025,7 @@ function containPuckBoards(puck: Puck): boolean {
     if (puck === world.puck && puck.owner === null) {
       noteLooseBoardHit(vx0, vz0, puck.vx, puck.vz, hit.nx, hit.nz, vn);
       boardHitStep = true;
+      noteExportBounce(bounceWallName(hit.nx, hit.nz), puck.x, puck.z);
     }
   } else if (vn > 0) {
     puck.vx -= vn * hit.nx;
@@ -22167,6 +23033,7 @@ function containPuckBoards(puck: Puck): boolean {
     if (puck === world.puck && puck.owner === null && !pressed) {
       noteLooseBoardHit(vx0, vz0, puck.vx, puck.vz, hit.nx, hit.nz, vn);
       boardHitStep = true;
+      noteExportBounce(bounceWallName(hit.nx, hit.nz), puck.x, puck.z);
     }
   }
   boardPress.set(puck, { nx: hit.nx, nz: hit.nz });
@@ -23099,6 +23966,7 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
       const endpoint = dist < pr && dist > 1e-6 && puck.y < GOAL_H + 0.08;
       const sweptHit = !!swept && yHit <= GOAL_H + 0.08 && yHit >= -0.02;
       if (!endpoint && !sweptHit) continue;
+      noteExportBounce(zPost >= 0 ? "post+" : "post-", mouth, zPost);
       if (goalieBankLive) {
         const into = world.goalieShot === "score";
         const inward = -Math.sign(zPost || 1);
@@ -23375,6 +24243,8 @@ type CrowdFaceZone = "defendEnd" | "attackEnd" | "defendNz" | "attackNz" | "cent
 /** Last player touch, then the last spot the puck was on the ice. Not the crowd exit. */
 let crowdTouch: { x: number; z: number } | null = null;
 let lastOnIce: { x: number; z: number } | null = null;
+/** True after the first solid contact of the current crowd stoppage. */
+let crowdFirstHit = true;
 
 function markCrowdTouch(x: number, z: number): void {
   crowdTouch = { x, z };
@@ -23445,7 +24315,11 @@ function crowdWhistleBlocked(): boolean {
   return w === "goal" || w === "cover" || w === "offside" || w === "brawl" || w === "frozen";
 }
 
-/** Elastic bounce. Tangential speed stays; only the inward normal component flips. */
+/** Inelastic bounce. First contact kills most speed; later contacts keep a little more. */
+const CROWD_RESTITUTION = 0.16;
+const CROWD_FIRST_KEEP = 0.12;   // retain ~12% of speed on the initial hit
+const CROWD_LATER_KEEP = 0.40;
+
 function reflectCrowd(
   vx: number,
   vy: number,
@@ -23453,11 +24327,19 @@ function reflectCrowd(
   nx: number,
   ny: number,
   nz: number,
+  firstHit: boolean,
 ): { vx: number; vy: number; vz: number } {
   const vn = vx * nx + vy * ny + vz * nz;
   if (vn >= 0) return { vx, vy, vz };
-  const k = 2 * vn;
-  return { vx: vx - k * nx, vy: vy - k * ny, vz: vz - k * nz };
+  const k = (1 + CROWD_RESTITUTION) * vn;
+  let nvx = vx - k * nx;
+  let nvy = vy - k * ny;
+  let nvz = vz - k * nz;
+  const keep = firstHit ? CROWD_FIRST_KEEP : CROWD_LATER_KEEP;
+  nvx *= keep;
+  nvy *= keep;
+  nvz *= keep;
+  return { vx: nvx, vy: nvy, vz: nvz };
 }
 
 const CROWD_SKIN = 0.008;
@@ -23490,10 +24372,12 @@ function deflectCrowdTravel(dt: number, ax: number, ay: number, az: number): voi
       puck.z = ez;
       return;
     }
-    const bounced = reflectCrowd(puck.vx, puck.vy, puck.vz, hit.nx, hit.ny, hit.nz);
+    const first = crowdFirstHit;
+    const bounced = reflectCrowd(puck.vx, puck.vy, puck.vz, hit.nx, hit.ny, hit.nz, first);
     puck.vx = bounced.vx;
     puck.vy = bounced.vy;
     puck.vz = bounced.vz;
+    if (first) crowdFirstHit = false;
     const push = hit.push + CROWD_SKIN;
     sx = hit.x + hit.nx * push;
     sy = hit.y + hit.ny * push;
@@ -23515,15 +24399,31 @@ function stepCrowdPuck(dt: number): void {
   const prevX = puck.x;
   const prevY = puck.y;
   const prevZ = puck.z;
+
+  // Strong continuous drag after the first contact (or immediately if we never hit a solid)
+  const drag = Math.exp(-7.5 * dt);
+  puck.vx *= drag;
+  puck.vy *= drag;
+  puck.vz *= drag;
+
   puck.x += puck.vx * dt;
   puck.y += puck.vy * dt;
   puck.z += puck.vz * dt;
   deflectCrowdTravel(dt, prevX, prevY, prevZ);
+
   puck.vy -= 12 * dt;
   if (puck.y <= PUCK_Y) {
     puck.y = PUCK_Y;
-    if (puck.vy < 0) puck.vy *= -0.28;
-    if (Math.abs(puck.vy) < 0.4) puck.vy = 0;
+    if (puck.vy < 0) puck.vy *= -0.22;
+    if (Math.abs(puck.vy) < 0.35) puck.vy = 0;
+  }
+
+  // Once speed is low, pin the puck so it stays near the landing spot
+  const spd = Math.hypot(puck.vx, puck.vy, puck.vz);
+  if (spd < 1.1 && (puck.y <= PUCK_Y + 0.15 || !crowdFirstHit)) {
+    puck.vx = 0;
+    puck.vy = 0;
+    puck.vz = 0;
   }
 }
 
@@ -23567,6 +24467,11 @@ function maybeCrowdStoppage(prevX: number, prevY: number, prevZ: number, dt: num
     sauceLandCharge = -1;
     sauceFlatNext = false;
   }
+  // Immediate speed cut for the no-solid-hit case
+  puck.vx *= CROWD_FIRST_KEEP;
+  puck.vy *= CROWD_FIRST_KEEP;
+  puck.vz *= CROWD_FIRST_KEEP;
+  crowdFirstHit = false;
   chooseCrowdFaceoff();
   startStoppage("crowd");
   return true;
@@ -25645,7 +26550,7 @@ function tryArmedBoardOneTimer(puck: Puck, prevX: number, prevZ: number): boolea
   if (!world.oneTimerArmed || world.oneTimerPass) return false;
   if (periodEndLive() || world.time - world.lastShoot < 0.05) return false;
   const sincePass = world.time - world.lastPass;
-  // A live board pass outlives the 2.2s tape clock. The 3s cap is separate.
+  // A live board pass outlives the 2.2s tape clock. The board cap is separate.
   if (sincePass < 0.04) return false;
   if (
     !(
@@ -25681,10 +26586,12 @@ function tryArmedBoardOneTimer(puck: Puck, prevX: number, prevZ: number): boolea
   const namedId = world.lastPassTo;
   const bankOnly = boardPassIntent === "bank" && bankOtFirst >= 0 ? bankOtFirst : null;
   const onRail = !!boardRide || nearestBoards(puck.x, puck.z).dist <= 1.6;
+  const pastBoardCap = boardOneTimerAge() > BOARD_ONE_TIMER_CAP;
   const blocked = (s: Skater) =>
     s.side !== "home" ||
     s.kind === "goalie" ||
-    s.id === passer.id ||
+    (s.id === passer.id && !selfBoardShotReady(s)) ||
+    (pastBoardCap && !(selfBoardShotReady(s) && boardPassIntent === "rim")) ||
     shootoutBlocksPuckPlay() ||
     dekeCommitBlocks(s.id) ||
     s.stun > 0.04 ||
@@ -25696,6 +26603,15 @@ function tryArmedBoardOneTimer(puck: Puck, prevX: number, prevZ: number): boolea
     if (blocked(s)) return;
     const win = boardOneTimerWindow(s, puck, prevX, prevZ, ux, uz);
     if (!win.ok) return;
+    const self = selfBoardShooter(s);
+    // A teammate already in this window keeps the shot. The passer takes it
+    // only when no teammate is in the window.
+    if (best && self && !selfBoardShooter(best)) return;
+    if (best && !self && selfBoardShooter(best)) {
+      bestLat = win.lat;
+      best = s;
+      return;
+    }
     if (win.lat < bestLat) {
       bestLat = win.lat;
       best = s;
@@ -25738,7 +26654,11 @@ function tryArmedBoardOneTimer(puck: Puck, prevX: number, prevZ: number): boolea
 function tryArmedReceiverOneTimer(puck: Puck, prevX: number, prevZ: number): boolean {
   const bankFirst = boardPassIntent === "bank" && bankOtFirst >= 0 ? world.skaters[bankOtFirst] : undefined;
   const named = world.lastPassTo !== null ? world.skaters[world.lastPassTo] : undefined;
-  if (!world.oneTimerArmed || world.oneTimerPass || (!bankFirst && !named)) return false;
+  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
+  // Unnamed rim or carom, after the glass: the passer can take the tight window.
+  const selfPasser = passer && selfBoardShotReady(passer) ? passer : undefined;
+  const s = bankFirst ?? named ?? selfPasser;
+  if (!world.oneTimerArmed || world.oneTimerPass || !s) return false;
   if (periodEndLive() || world.time - world.lastShoot < 0.05) return false;
   const sincePass = world.time - world.lastPass;
   const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : sincePass;
@@ -25754,11 +26674,9 @@ function tryArmedReceiverOneTimer(puck: Puck, prevX: number, prevZ: number): boo
   ) {
     return false;
   }
-  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
-  const s = bankFirst ?? named;
-  if (!passer || passer.side !== "home" || !s) return false;
+  if (!passer || passer.side !== "home") return false;
   if (shootoutBlocksPuckPlay()) return false;
-  if (s.side !== "home" || s.kind === "goalie" || s.id === passer.id) return false;
+  if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShotReady(s))) return false;
   if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
   const stepX = puck.x - prevX;
   const stepZ = puck.z - prevZ;
@@ -25888,7 +26806,10 @@ function noteBankOneTimerFirst(puck: Puck, prevX: number, prevZ: number): number
   let best: Skater | null = null;
   let bestAlong = Infinity;
   for (const s of world.skaters) {
-    if (s.side !== "home" || s.kind === "goalie" || s.id === passer.id) continue;
+    if (s.side !== "home" || s.kind === "goalie") continue;
+    // A self bank belongs to the passer. A teammate bank still skips him.
+    if (s.id !== passer.id && selfBoardShooter(passer)) continue;
+    if (s.id === passer.id && !selfBoardShooter(s)) continue;
     if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) continue;
     const along = (s.x - puck.x) * dir.ux + (s.z - puck.z) * dir.uz;
     const lat = Math.hypot(s.x - puck.x - dir.ux * along, s.z - puck.z - dir.uz * along);
@@ -25997,7 +26918,7 @@ function cancelOneTimerIfOpenIceMissed(puck: Puck, prevX: number, prevZ: number)
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
   const s = world.skaters[world.lastPassTo];
   if (!passer || passer.side !== "home" || !s) return;
-  if (s.side !== "home" || s.kind === "goalie" || s.id === passer.id) return;
+  if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShooter(s))) return;
   const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : sincePass;
   if (sincePass > 2.2 && sinceArm > 2.2) {
     cancelArmedOneTimer(true);
@@ -26041,7 +26962,7 @@ function cancelOneTimerIfOpenIceMissed(puck: Puck, prevX: number, prevZ: number)
  */
 function homeCanStillOneTime(s: Skater, ux: number, uz: number): boolean {
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
-  if (!passer || s.side !== "home" || s.kind === "goalie" || s.id === passer.id) return false;
+  if (!passer || s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShooter(s))) return false;
   if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
   const puck = world.puck;
   const along = (s.x - puck.x) * ux + (s.z - puck.z) * uz;
@@ -26064,7 +26985,7 @@ function homeArrivalEligible(s: Skater): boolean {
   if (s.side !== "home" || s.kind === "goalie") return false;
   if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
-  if (!passer || passer.side !== "home" || s.id === passer.id) return false;
+  if (!passer || passer.side !== "home" || (s.id === passer.id && !selfBoardShotReady(s))) return false;
   if (world.time - world.lastPass > 2.2) return false;
   if (world.lastShoot >= world.lastPass) return false;
   if (world.goalieSaveT >= world.lastPass || world.lastHitTime >= world.lastPass) return false;
@@ -26117,7 +27038,7 @@ function tryArmedOpenIceArrival(puck: Puck, prevX: number, prevZ: number): boole
   let best: Skater | null = null;
   let bestAlong = Infinity;
   for (const s of world.skaters) {
-    if (s.side !== "home" || s.kind === "goalie" || s.id === passer.id) continue;
+    if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShotReady(s))) continue;
     if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) continue;
     const along = (s.x - puck.x) * ux + (s.z - puck.z) * uz;
     const lat = Math.hypot(s.x - puck.x - ux * along, s.z - puck.z - uz * along);
@@ -26220,7 +27141,7 @@ function tryArmedDefenseOneTimer(puck: Puck, prevX: number, prevZ: number): bool
   let best: Skater | null = null;
   let bestLat = Infinity;
   for (const s of world.skaters) {
-    if (s.side !== "home" || s.kind !== "defense" || s.id === passer.id) continue;
+    if (s.side !== "home" || s.kind !== "defense" || (s.id === passer.id && !selfBoardShotReady(s))) continue;
     if (s.id === world.lastPassTo) continue;
     if (bankOtFirst >= 0 && s.id === bankOtFirst) continue;
     if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) continue;
@@ -26344,9 +27265,9 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
           puck.y < (passerIsGoalie ? 1.2 : 0.95)
         ) {
           const maxH = passerIsGoalie ? 3.2 : t.id === world.userId ? 3.1 : 2.15;
-          // Skater sticks only bend a pass that is already on the blade.
-          // A point a couple of meters off the line used to turn the release early.
-          if (dist < maxH && (passerIsGoalie || distPath < 0.55)) {
+          // Skater and goalie sticks bend a pass only once it is on the blade.
+          // A goalie outlet used to skip that test out to 3.2 m and steer a free puck in open ice.
+          if (dist < maxH && distPath < 0.55) {
             let k = passerIsGoalie
               ? dist < 1.6
                 ? 0.28
@@ -28468,6 +29389,22 @@ type ReplayBody = {
   burst: number;
   trackZ: number;
   trackVz: number;
+  /** Point the decision system assigned this frame. Absent on older snaps. */
+  aiTarget?: { x: number; z: number };
+  aiInterceptT?: number | null;
+  aiInterceptPos?: { x: number; z: number } | null;
+  burstRequested?: boolean;
+  burstActive?: boolean;
+  /** Skate effort the decision asked for. Same 0–1 scale as the wish magnitude. */
+  effort?: number;
+  role?: string;
+  lane?: number;
+  claimRadius?: number;
+  canClaim?: boolean;
+  decisionReason?: string;
+  maxSpeed?: number;
+  currentAccel?: number;
+  formationSlot?: string;
   /** Named pose inferred while this frame was live. Null is no override. */
   pose?: string | null;
   /** Puck volume that was active for collision tests on this frame. */
@@ -28511,6 +29448,8 @@ type ReplaySnap = {
     vz: number;
     vy: number;
     owner: number | null;
+    /** Last board or post hit. Null until one lands. Playback does not restore it. */
+    lastBounceAt?: number | null;
   };
   userId: number;
   bodies: ReplayBody[];
@@ -28546,6 +29485,51 @@ type ReplaySnap = {
   };
   /** Puck–player contacts resolved while this frame was simulated. */
   collisions?: ReplayCollision[];
+  /** Decision and puck-path readings. Playback does not restore them. */
+  ai?: ReplayFrameAi;
+  /**
+   * Camera that was on screen for this frame.
+   * Absent when the rig has not published since the snap was stored.
+   */
+  cam?: ReplayCamSample;
+};
+
+type ReplayBounceEvent = { time: number; wall: string; x: number; z: number };
+
+type ReplayFrameAi = {
+  passReleasedAt: number | null;
+  timeSinceRelease: number;
+  intendedReceiver: number | null;
+  projectedPuck: { t: number; x: number; z: number }[];
+  bounceEvents: ReplayBounceEvent[];
+  trajectoryCacheInvalidated: boolean;
+};
+
+/** Who the live rig was following. Not the pause-replay ice mark. */
+export type ReplayCamFollow =
+  | { kind: "puck" }
+  | { kind: "skater"; index: number }
+  | { kind: "point"; x: number; y: number; z: number };
+
+/**
+ * One reading of the camera that was already on screen.
+ * `orbit` uses the replay convention: theta 0 is +X.
+ * `orbitCenter` is the point that orbit surrounds.
+ */
+export type ReplayCamSample = {
+  camMode: CamMode;
+  orbit: { theta: number; phi: number; radius: number };
+  orbitCenter: { x: number; y: number; z: number };
+  pose: {
+    eye: { x: number; y: number; z: number };
+    look: { x: number; y: number; z: number };
+    up: { x: number; y: number; z: number };
+    fov: number;
+  };
+  homeAttack: 1 | -1;
+  attackUp: 1 | -1;
+  follow: ReplayCamFollow;
+  chaseVelocity: { x: number; z: number };
 };
 
 type ReplayHud = {
@@ -28785,6 +29769,7 @@ function clearReplaySession(): void {
 function clearReplayBuf(): void {
   replayN = 0;
   replayW = 0;
+  replayCamPending = 0;
   clearReplaySession();
   noteReplayFootage();
 }
@@ -28915,6 +29900,470 @@ function readGoalieDecision(s: Skater, pose: string | null): GoalieDecisionSnap 
   }
 }
 
+type AiNote = {
+  targetX: number;
+  targetZ: number;
+  effort: number;
+  effortSet: boolean;
+  burstRequested: boolean;
+  reason: string;
+  interceptT: number | null;
+  interceptX: number | null;
+  interceptZ: number | null;
+  hasTarget: boolean;
+  primary: boolean;
+  maxSpeed: number;
+  currentAccel: number;
+};
+
+const aiNotes = new Map<number, AiNote>();
+let puckReleasedAt: number | null = null;
+let lastBounceAt: number | null = null;
+let replayTrajectoryInvalid = false;
+const replayBounceLog: ReplayBounceEvent[] = [];
+
+type LoosePlan = {
+  primaryId: number | null;
+  timeSince: number;
+  nearMiss: boolean;
+  missAim: { x: number; z: number; t: number } | null;
+};
+
+let primaryLooseLock: { id: number; passAt: number; x: number; z: number; t: number } | null = null;
+let looseMissId = -1;
+let looseMissPass = Number.NaN;
+const loosePuckDist = new Map<number, number>();
+const looseClosing = new Map<number, boolean>();
+let loosePlanFrame = Number.NaN;
+let loosePlan: LoosePlan | null = null;
+let projCache: { t: number; x: number; z: number }[] | null = null;
+let projCacheVx = 0;
+let projCacheVz = 0;
+let projSeenBounce: number | null = null;
+let projHold = 0;
+
+function clearLooseTrack(): void {
+  primaryLooseLock = null;
+  looseMissId = -1;
+  looseMissPass = Number.NaN;
+  loosePuckDist.clear();
+  looseClosing.clear();
+  loosePlanFrame = Number.NaN;
+  loosePlan = null;
+}
+
+function clearReplayAiLog(): void {
+  aiNotes.clear();
+  puckReleasedAt = null;
+  lastBounceAt = null;
+  replayTrajectoryInvalid = false;
+  replayBounceLog.length = 0;
+  clearLooseTrack();
+  projCache = null;
+  projCacheVx = 0;
+  projCacheVz = 0;
+  projSeenBounce = null;
+  projHold = 0;
+  railExportDirty = false;
+}
+
+function ensureAiNote(id: number): AiNote {
+  let note = aiNotes.get(id);
+  if (!note) {
+    note = {
+      targetX: 0,
+      targetZ: 0,
+      effort: 0,
+      effortSet: false,
+      burstRequested: false,
+      reason: "none",
+      interceptT: null,
+      interceptX: null,
+      interceptZ: null,
+      hasTarget: false,
+      primary: false,
+      maxSpeed: 0,
+      currentAccel: 0,
+    };
+    aiNotes.set(id, note);
+  }
+  return note;
+}
+
+function aiHasTarget(id: number): boolean {
+  return aiNotes.get(id)?.hasTarget === true;
+}
+
+/** Record a point the decision already chose. Does not steer the skater. */
+function noteAiTarget(
+  id: number,
+  x: number,
+  z: number,
+  effort: number,
+  burst: boolean,
+  reason: string,
+  interceptT: number | null,
+  interceptPos: { x: number; z: number } | null,
+  primary = false,
+): void {
+  const note = ensureAiNote(id);
+  note.targetX = x;
+  note.targetZ = z;
+  note.effort = effort;
+  note.effortSet = true;
+  note.burstRequested = burst;
+  note.reason = reason;
+  note.interceptT = interceptT;
+  note.interceptX = interceptPos ? interceptPos.x : null;
+  note.interceptZ = interceptPos ? interceptPos.z : null;
+  note.hasTarget = true;
+  note.primary = primary;
+}
+
+/** Placeholder along a wish that was not given an ice point. */
+function noteAiWish(s: Skater, wx: number, wz: number, effort: number, burst: boolean, reason: string): void {
+  const m = Math.hypot(wx, wz);
+  const x = m > 1e-4 ? s.x + (wx / m) * 4 : s.x;
+  const z = m > 1e-4 ? s.z + (wz / m) * 4 : s.z;
+  noteAiTarget(s.id, x, z, effort, burst, reason, null, null);
+}
+
+/** Cap and accel integrateSkater already applied. Does not change the skate. */
+function noteAiMotor(id: number, burst: boolean, effort: number, maxSpeed: number, accel: number): void {
+  const note = ensureAiNote(id);
+  note.burstRequested = burst;
+  note.maxSpeed = maxSpeed;
+  note.currentAccel = accel;
+  if (!note.effortSet) {
+    note.effort = effort;
+    note.effortSet = true;
+  }
+  keepPrimaryBurstRequest(id);
+}
+
+/** Debug request only. The skate burst passed into integrateSkater is left as decided. */
+function keepPrimaryBurstRequest(id: number): void {
+  if (world.puck.owner !== null || world.faceoff || world.stoppage || world.whistle || cpuDrillActive()) return;
+  if (world.lastPassTo !== id) return;
+  const s = world.skaters[id];
+  if (!s || s.kind === "goalie") return;
+  const since = looseTimeSinceRelease();
+  if (since > 1 || exportCanClaim(s)) return;
+  const note = ensureAiNote(id);
+  note.burstRequested = true;
+  if (
+    since < 0.8 &&
+    note.reason !== "chase_current" &&
+    note.interceptT !== null &&
+    interceptReachable(s, note.targetX, note.targetZ, note.interceptT)
+  ) {
+    note.effort = 1;
+    note.effortSet = true;
+  }
+}
+
+function looseDecisionReason(f: {
+  passIntercept: boolean;
+  oneTimerMeet: boolean;
+  pointReceive: boolean;
+  passToMe: boolean;
+  retrieving: boolean;
+  wrapDeep: boolean;
+  stickChase: boolean;
+  matePuckChase: boolean;
+  loosePassChase: boolean;
+  faceoffDChase: boolean;
+  faceoffDHold: boolean;
+  userPress: "on" | "peel" | "hold" | null;
+  netCrash: boolean;
+  rushJoin: boolean;
+  cornerHold: boolean;
+  shapeHold: boolean;
+  breakoutHold: boolean;
+  ozHoldSkate: boolean;
+  stackHold: boolean;
+  wallChase: boolean;
+  depthHold: boolean;
+  burst: boolean;
+  dist: number;
+}): string {
+  const early = f.burst && f.dist > 3;
+  if (f.passIntercept) return early ? "burst_early" : "intercept_pre_bounce";
+  if (f.oneTimerMeet || f.pointReceive || f.passToMe) return early ? "burst_early" : "intercept";
+  if (
+    f.retrieving ||
+    f.wrapDeep ||
+    f.stickChase ||
+    f.matePuckChase ||
+    f.loosePassChase ||
+    f.faceoffDChase
+  ) {
+    return early ? "burst_early" : "chase_current";
+  }
+  if (f.userPress === "on" || f.userPress === "peel") return early ? "burst_early" : "chase_current";
+  if (f.userPress === "hold" || f.depthHold) return "gap";
+  if (f.faceoffDHold) return "support_lane";
+  if (
+    f.netCrash ||
+    f.rushJoin ||
+    f.cornerHold ||
+    f.shapeHold ||
+    f.breakoutHold ||
+    f.ozHoldSkate ||
+    f.stackHold ||
+    f.wallChase
+  ) {
+    return early ? "burst_early" : "support_lane";
+  }
+  return "hold";
+}
+
+function bounceWallName(nx: number, nz: number): string {
+  if (Math.abs(nx) >= Math.abs(nz)) return nx >= 0 ? "end+" : "end-";
+  return nz >= 0 ? "side+" : "side-";
+}
+
+/** A board or post hit that already happened. The log is export-only. */
+function noteExportBounce(wall: string, x: number, z: number): void {
+  replayBounceLog.push({ time: world.time, wall, x, z });
+  lastBounceAt = world.time;
+  replayTrajectoryInvalid = true;
+  // The shared rail sample was built before this contact. The export rebuilds
+  // its own copy. Chase decisions keep the sample they already took.
+  railExportDirty = true;
+}
+
+function exportLane(s: Skater): number {
+  if (s.kind === "goalie") return 0;
+  if (s.kind === "defense") return defenseLaneSign(s);
+  return wingRoleSign(s);
+}
+
+function exportFormationSlot(s: Skater): string {
+  if (s.kind === "goalie") return "goalie";
+  if (s.kind === "defense") return defenseLaneSign(s) >= 0 ? `ld:${defenseRole(s)}` : `rd:${defenseRole(s)}`;
+  return forwardRole(s);
+}
+
+function exportRole(s: Skater, reason: string, primary: boolean): string {
+  if (s.kind === "goalie") return "none";
+  if (primary || reason === "carry" || world.puck.owner === s.id) return "primary";
+  if (s.kind === "defense") return "gap";
+  const role = forwardRole(s);
+  if (role === "left") return "support_left";
+  if (role === "right" || role === "bumper") return "support_right";
+  if (role === "center") return "center";
+  return "none";
+}
+
+/** Stick, skates, or the home mate reach. A reading of tryPickup, not a second claim. */
+function exportCanClaim(s: Skater): boolean {
+  const puck = world.puck;
+  if (puck.owner !== null || dekeCommitBlocks(s.id)) return false;
+  if (s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
+  const bodyD = Math.hypot(s.x - puck.x, s.z - puck.z);
+  if (puckSettledInSkates(s, puck)) return true;
+  if (puck.y <= 0.55 && Math.abs(puck.vy) <= 1.1 && bodyD <= stickClaimRadius(s)) return true;
+  const moving = Math.hypot(puck.vx, puck.vz);
+  return (
+    s.side === "home" &&
+    s.id !== world.userId &&
+    bodyD <= MATE_LOOSE_REACH &&
+    puck.y < 0.4 &&
+    moving < MATE_LOOSE_SLOW &&
+    Math.abs(puck.vy) < 1.2 &&
+    !passMeantForUser() &&
+    !livePassForOther(s)
+  );
+}
+
+function samplePuckRelease(): void {
+  if (world.puck.owner !== null) {
+    puckReleasedAt = null;
+    return;
+  }
+  const event = Math.max(world.lastPass, world.lastShoot, world.lastHitTime);
+  const fresh = event >= 0 && world.time - event <= 1 / 60 + 1e-4;
+  if (puckReleasedAt === null) {
+    puckReleasedAt = fresh ? event : world.time;
+    return;
+  }
+  if (fresh && event > puckReleasedAt) puckReleasedAt = event;
+}
+
+/** Open-ice coast. `bounced` stays set on every sample after the first real deflection. */
+function coastProjectedPuck(): { t: number; x: number; z: number; bounced: boolean }[] {
+  const puck = world.puck;
+  const pts: { t: number; x: number; z: number; bounced: boolean }[] = [];
+  let x = puck.x;
+  let z = puck.z;
+  let vx = puck.vx;
+  let vz = puck.vz;
+  const drag = puckDrag();
+  const step = 0.05;
+  let next = 0;
+  let bounced = false;
+  let pending = false;
+  for (let t = 0; t <= 2 + 1e-6; t += step) {
+    if (t + 1e-6 >= next) {
+      if (pending) bounced = true;
+      pending = false;
+      pts.push({ t: next, x, z, bounced });
+      next += 0.1;
+    }
+    const damp = Math.exp(-drag * step);
+    x += vx * step;
+    z += vz * step;
+    vx *= damp;
+    vz *= damp;
+    if (resolveRink(x, z, 0.09).hit) {
+      const hit = nearestBoards(x, z);
+      const vn = vx * hit.nx + vz * hit.nz;
+      const pvx = vx;
+      const pvz = vz;
+      if (vn > 0.75) {
+        const b = reflectBoard(vx, vz, hit.nx, hit.nz);
+        vx = b.vx;
+        vz = b.vz;
+      } else if (vn > 0) {
+        vx -= vn * hit.nx;
+        vz -= vn * hit.nz;
+      }
+      const sp0 = Math.hypot(pvx, pvz);
+      const sp1 = Math.hypot(vx, vz);
+      if (sp0 > 0.5 && sp1 > 0.5 && (pvx * vx + pvz * vz) / (sp0 * sp1) < 0.85) pending = true;
+      x = hit.x - hit.nx * 0.2;
+      z = hit.z - hit.nz * 0.2;
+    }
+  }
+  return pts;
+}
+
+function trimProjectedRail(rail: RailPt[]): { t: number; x: number; z: number }[] {
+  const out: { t: number; x: number; z: number }[] = [];
+  for (const p of rail) {
+    if (p.t > 2 + 1e-6) break;
+    out.push({ t: p.t, x: p.x, z: p.z });
+  }
+  return out;
+}
+
+function buildProjectedPuck(): { t: number; x: number; z: number }[] {
+  // A contact this step wants a fresh path. Resampling the chase rail would
+  // run the rim meter a second time, so the export uses a pure copy.
+  if (railExportDirty) {
+    railExportDirty = false;
+    if (boardRide || boardBank) {
+      const fresh = trimProjectedRail(simulateBoardRail());
+      if (fresh.length > 0) return fresh;
+    }
+    return coastProjectedPuck().map(({ t, x, z }) => ({ t, x, z }));
+  }
+  const prevFrame = railFrame;
+  const prevCache = railCache;
+  const rail = boardRailSamples();
+  if (prevFrame !== world.time) {
+    railFrame = prevFrame;
+    railCache = prevCache;
+  }
+  if (rail && rail.length > 0) {
+    const out = trimProjectedRail(rail);
+    if (out.length > 0) return out;
+  }
+  return coastProjectedPuck().map(({ t, x, z }) => ({ t, x, z }));
+}
+
+function puckVelocityJump(vx: number, vz: number): boolean {
+  const sp0 = Math.hypot(projCacheVx, projCacheVz);
+  const sp1 = Math.hypot(vx, vz);
+  if (Math.abs(sp1 - sp0) > 1.25) return true;
+  if (sp0 > 2 && sp1 > 2) {
+    const dot = (projCacheVx * vx + projCacheVz * vz) / (sp0 * sp1);
+    if (dot < 0.8) return true;
+  }
+  return false;
+}
+
+/**
+ * Open-ice coast with the same board reflection the rail preview uses.
+ * Rebuilt on a velocity jump or a new bounce, and otherwise every fourth read.
+ */
+function projectExportPuck(): { t: number; x: number; z: number }[] {
+  const puck = world.puck;
+  const jump = projCache === null || puckVelocityJump(puck.vx, puck.vz) || projSeenBounce !== lastBounceAt;
+  if (!jump && projCache && projHold < 3) {
+    projHold++;
+    return projCache.map((p) => ({ ...p }));
+  }
+  projHold = 0;
+  projCacheVx = puck.vx;
+  projCacheVz = puck.vz;
+  projSeenBounce = lastBounceAt;
+  projCache = buildProjectedPuck();
+  return projCache.map((p) => ({ ...p }));
+}
+
+function takeReplayFrameAi(): ReplayFrameAi {
+  samplePuckRelease();
+  const loose = world.puck.owner === null;
+  const released = loose ? puckReleasedAt : null;
+  const releasedNow =
+    Math.abs(world.time - world.lastPass) <= 1 / 60 + 1e-4 ||
+    Math.abs(world.time - world.lastShoot) <= 1 / 60 + 1e-4;
+  const ai: ReplayFrameAi = {
+    passReleasedAt: released,
+    timeSinceRelease: released === null ? 0 : Math.max(0, world.time - released),
+    intendedReceiver: loose ? world.lastPassTo : null,
+    projectedPuck: projectExportPuck(),
+    bounceEvents: replayBounceLog.map((e) => ({ ...e })),
+    trajectoryCacheInvalidated: replayTrajectoryInvalid || replayBounceLog.length > 0 || releasedNow,
+  };
+  replayBounceLog.length = 0;
+  replayTrajectoryInvalid = false;
+  return ai;
+}
+
+function playerAiExport(s: Skater): {
+  aiTarget: { x: number; z: number };
+  aiInterceptT: number | null;
+  aiInterceptPos: { x: number; z: number } | null;
+  burstRequested: boolean;
+  burstActive: boolean;
+  effort: number;
+  role: string;
+  lane: number;
+  claimRadius: number;
+  canClaim: boolean;
+  decisionReason: string;
+  maxSpeed: number;
+  currentAccel: number;
+  formationSlot: string;
+} {
+  const note = aiNotes.get(s.id);
+  const reason = note?.hasTarget ? note.reason : s.id === world.userId ? "user" : "none";
+  const primary = note?.primary === true;
+  const interceptPos =
+    note && note.interceptX !== null && note.interceptZ !== null
+      ? { x: note.interceptX, z: note.interceptZ }
+      : null;
+  return {
+    aiTarget: note?.hasTarget ? { x: note.targetX, z: note.targetZ } : { x: s.x, z: s.z },
+    aiInterceptT: note?.interceptT ?? null,
+    aiInterceptPos: interceptPos,
+    burstRequested: note?.burstRequested ?? false,
+    burstActive: s.burst > 0,
+    effort: note?.effort ?? 0,
+    role: exportRole(s, reason, primary),
+    lane: exportLane(s),
+    claimRadius: stickClaimRadius(s),
+    canClaim: exportCanClaim(s),
+    decisionReason: reason,
+    maxSpeed: note?.maxSpeed ?? skateStats(s, s.burst > 0).cap,
+    currentAccel: note?.currentAccel ?? 0,
+    formationSlot: exportFormationSlot(s),
+  };
+}
+
 function snapBody(s: Skater, index = 0): ReplayBody {
   const pose = replayPoseSample ? replayPoseSample(s, index) : undefined;
   const hitbox = puckPlayerHitbox(s, poseUsedLabel(s, pose));
@@ -28952,6 +30401,7 @@ function snapBody(s: Skater, index = 0): ReplayBody {
     trackVz: s.trackVz,
     pose,
     hitbox,
+    ...playerAiExport(s),
     ...(s.kind === "goalie" ? { goalieDecision: readGoalieDecision(s, pose ?? null) } : {}),
     side: s.side,
     kind: s.kind,
@@ -29168,6 +30618,7 @@ function recordReplay(force = false): void {
       vz: world.puck.vz,
       vy: world.puck.vy,
       owner: world.puck.owner,
+      lastBounceAt,
     },
     userId: world.userId,
     bodies: world.skaters.map((s, i) => snapBody(s, i)),
@@ -29193,13 +30644,55 @@ function recordReplay(force = false): void {
       lastPassTo: world.lastPassTo,
     },
     ...(collisions.length ? { collisions } : {}),
+    ai: takeReplayFrameAi(),
   };
   replayW = (replayW + 1) % REPLAY_CAP;
   if (replayN < REPLAY_CAP) {
     replayN++;
     if (replayN === 12) noteReplayFootage();
   }
+  replayCamPending = Math.min(REPLAY_CAP, replayCamPending + 1);
   pushInstantTail(replayBuf[(replayW + REPLAY_CAP - 1) % REPLAY_CAP]!);
+}
+
+/** Snaps stored since the last camera publish. The rig stamps them after it has placed the view. */
+let replayCamPending = 0;
+
+function cloneReplayCam(cam: ReplayCamSample): ReplayCamSample {
+  const follow = cam.follow;
+  return {
+    camMode: cam.camMode,
+    orbit: { theta: cam.orbit.theta, phi: cam.orbit.phi, radius: cam.orbit.radius },
+    orbitCenter: { x: cam.orbitCenter.x, y: cam.orbitCenter.y, z: cam.orbitCenter.z },
+    pose: {
+      eye: { x: cam.pose.eye.x, y: cam.pose.eye.y, z: cam.pose.eye.z },
+      look: { x: cam.pose.look.x, y: cam.pose.look.y, z: cam.pose.look.z },
+      up: { x: cam.pose.up.x, y: cam.pose.up.y, z: cam.pose.up.z },
+      fov: cam.pose.fov,
+    },
+    homeAttack: cam.homeAttack,
+    attackUp: cam.attackUp,
+    follow:
+      follow.kind === "skater"
+        ? { kind: "skater", index: follow.index }
+        : follow.kind === "point"
+          ? { kind: "point", x: follow.x, y: follow.y, z: follow.z }
+          : { kind: "puck" },
+    chaseVelocity: { x: cam.chaseVelocity.x, z: cam.chaseVelocity.z },
+  };
+}
+
+/**
+ * Copy the live camera reading onto every snap taken since the previous publish.
+ * Does not move the camera. A render with no new snaps leaves the buffer alone.
+ */
+export function noteLiveCam(sample: ReplayCamSample): void {
+  const n = Math.min(replayN, replayCamPending);
+  for (let k = n; k > 0; k--) {
+    const snap = replayBuf[(replayW - k + REPLAY_CAP) % REPLAY_CAP];
+    if (snap) snap.cam = cloneReplayCam(sample);
+  }
+  replayCamPending = 0;
 }
 
 /**
@@ -29386,6 +30879,8 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
       ...b,
       ...(b.hitbox ? { hitbox: { ...b.hitbox } } : {}),
       ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
+      ...(b.aiTarget ? { aiTarget: { ...b.aiTarget } } : {}),
+      ...(b.aiInterceptPos ? { aiInterceptPos: { ...b.aiInterceptPos } } : {}),
     })),
     ...(snap.collisions ? { collisions: snap.collisions.map((c) => ({ ...c })) } : {}),
     ref: { ...snap.ref },
@@ -29403,6 +30898,13 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
     hud: snap.hud ? { ...snap.hud } : undefined,
     settings: snap.settings,
     oneTimer: snap.oneTimer ? { ...snap.oneTimer } : undefined,
+    ai: snap.ai
+      ? {
+          ...snap.ai,
+          projectedPuck: snap.ai.projectedPuck.map((p) => ({ ...p })),
+          bounceEvents: snap.ai.bounceEvents.map((e) => ({ ...e })),
+        }
+      : undefined,
     targets: snap.targets
       ? {
           drillGone: snap.targets.drillGone.slice(),
@@ -29411,6 +30913,7 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
           drillCards: snap.targets.drillCards.map((c) => ({ ...c })),
         }
       : undefined,
+    ...(snap.cam ? { cam: cloneReplayCam(snap.cam) } : {}),
   };
 }
 
@@ -29488,6 +30991,8 @@ export type ReplayFormationSide = {
     vx?: number;
     vy?: number;
     vz?: number;
+    /** Last board or post hit. Null until one lands. Older files omit it. */
+    lastBounceAt?: number | null;
   };
   players: {
     index: number;
@@ -29509,6 +31014,21 @@ export type ReplayFormationSide = {
     goalieDecision?: GoalieDecisionSnap;
     /** Collision volume that was active for this player on this frame. */
     hitbox: ReplayHitbox;
+    /** Point the decision system assigned. Older downloads omit it. */
+    aiTarget?: { x: number; z: number };
+    aiInterceptT?: number | null;
+    aiInterceptPos?: { x: number; z: number } | null;
+    burstRequested?: boolean;
+    burstActive?: boolean;
+    effort?: number;
+    role?: string;
+    lane?: number;
+    claimRadius?: number;
+    canClaim?: boolean;
+    decisionReason?: string;
+    maxSpeed?: number;
+    currentAccel?: number;
+    formationSlot?: string;
   }[];
 };
 
@@ -29530,6 +31050,10 @@ export type ReplayFormationExport = {
    * One object when a single contact landed, an array when several did.
    */
   collision?: ReplayCollision | ReplayCollision[];
+  /** Decision and puck-path readings from the original snap. Older files omit it. */
+  ai?: ReplayFrameAi;
+  /** Camera that was on screen. Older files omit it. */
+  cam?: ReplayCamSample;
 };
 
 function recordedRoster(b: ReplayBody, index: number): { side: "home" | "away"; kind: SkaterKind; number: number } {
@@ -29559,6 +31083,7 @@ function formationSide(snap: ReplaySnap): ReplayFormationSide {
       ...(vx !== undefined ? { vx } : {}),
       ...(vy !== undefined ? { vy } : {}),
       ...(vz !== undefined ? { vz } : {}),
+      ...(snap.puck.lastBounceAt !== undefined ? { lastBounceAt: snap.puck.lastBounceAt } : {}),
     },
     players: snap.bodies.map((b, index) => {
       const roster = recordedRoster(b, index);
@@ -29579,6 +31104,20 @@ function formationSide(snap: ReplaySnap): ReplayFormationSide {
         ...(Number.isFinite(b.stride) ? { stride: b.stride } : {}),
         ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
         hitbox: { ...b.hitbox },
+        ...(b.aiTarget ? { aiTarget: { ...b.aiTarget } } : {}),
+        ...(b.aiInterceptT !== undefined ? { aiInterceptT: b.aiInterceptT } : {}),
+        ...(b.aiInterceptPos ? { aiInterceptPos: { ...b.aiInterceptPos } } : b.aiInterceptT !== undefined ? { aiInterceptPos: null } : {}),
+        ...(b.burstRequested !== undefined ? { burstRequested: b.burstRequested } : {}),
+        ...(b.burstActive !== undefined ? { burstActive: b.burstActive } : {}),
+        ...(b.effort !== undefined ? { effort: b.effort } : {}),
+        ...(b.role !== undefined ? { role: b.role } : {}),
+        ...(b.lane !== undefined ? { lane: b.lane } : {}),
+        ...(b.claimRadius !== undefined ? { claimRadius: b.claimRadius } : {}),
+        ...(b.canClaim !== undefined ? { canClaim: b.canClaim } : {}),
+        ...(b.decisionReason !== undefined ? { decisionReason: b.decisionReason } : {}),
+        ...(b.maxSpeed !== undefined ? { maxSpeed: b.maxSpeed } : {}),
+        ...(b.currentAccel !== undefined ? { currentAccel: b.currentAccel } : {}),
+        ...(b.formationSlot !== undefined ? { formationSlot: b.formationSlot } : {}),
       };
     }),
   };
@@ -29728,6 +31267,16 @@ function replayExport(
         }
       : {}),
     ...(collision ? { collision } : {}),
+    ...(original.ai
+      ? {
+          ai: {
+            ...original.ai,
+            projectedPuck: original.ai.projectedPuck.map((p) => ({ ...p })),
+            bounceEvents: original.ai.bounceEvents.map((e) => ({ ...e })),
+          },
+        }
+      : {}),
+    ...(original.cam ? { cam: cloneReplayCam(original.cam) } : {}),
   };
 }
 
@@ -29887,6 +31436,7 @@ function endReplay(): void {
   }
   replayN = 0;
   replayW = 0;
+  replayCamPending = 0;
   noteReplayFootage();
   pauseHold = null;
   resetWorld({ keepScore: true });
@@ -33554,6 +35104,7 @@ function skipTimedWhistle(): boolean {
 }
 
 function stepPlay(dt: number, act: Actions): void {
+  aiNotes.clear();
   latchPrecede();
   userWinding = false;
   shotPlantKeep = 1;
@@ -34546,6 +36097,9 @@ function stepPlay(dt: number, act: Actions): void {
     const spot = goalieRetrievePoint(user);
     skateGoalieTo(user, spot.x, spot.z, dt);
   } else {
+    if (!aiHasTarget(user.id)) {
+      noteAiWish(user, wx, wz, mag, act.burst && !user.backskate, user.kind === "goalie" ? "goalie" : "user");
+    }
     integrateSkater(user, wx, wz, mag, act.burst && !user.backskate, dt);
     if (user.kind === "goalie" && user.dive <= 0 && !user.backskate) orientGoalieOut(user, dt);
   }
@@ -34571,6 +36125,7 @@ function stepPlay(dt: number, act: Actions): void {
           sm = 0;
         }
       }
+      if (!aiHasTarget(s.id)) noteAiWish(s, sx, sz, sm, false, "support_lane");
       integrateSkater(s, sx, sz, sm, false, dt);
       keepInBowl(s);
       continue;
@@ -34981,6 +36536,8 @@ function forgetSkaterId(id: number): void {
   if (pressSecond === id) pressSecond = -1;
   if (goalieReleaseId === id) goalieReleaseId = -1;
   if (passChaseId === id) passChaseId = -1;
+  passIntercepts.delete(id);
+  if (passInterceptPrimary === id) passInterceptPrimary = -1;
   if (pathChaseId === id) pathChaseId = -1;
   if (pathChaseAway === id) pathChaseAway = -1;
   if (dLedRushId === id) dLedRushId = -1;
@@ -35054,6 +36611,8 @@ function rewriteSkaterId(from: number, to: number): void {
   pressSecond = num(pressSecond);
   goalieReleaseId = num(goalieReleaseId);
   passChaseId = num(passChaseId);
+  moveMapKey(passIntercepts, from, to);
+  passInterceptPrimary = num(passInterceptPrimary);
   pathChaseId = num(pathChaseId);
   pathChaseAway = num(pathChaseAway);
   dLedRushId = num(dLedRushId);

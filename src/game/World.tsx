@@ -6,7 +6,8 @@ import { Arena } from "./Arena";
 import { Rink } from "./Rink.tsx";
 import { PlayerMesh, PUCK_MARK_INNER, PuckMesh, RefereeMesh, USER_MARK_INNER } from "./PlayerMesh";
 import { attachInput } from "./input";
-import { cpuDrillWatchLook, cpuScrimmageWatchOn, installControlsProbe, instantReplayPose, mirrorFreeCamEnds, orbitFromOffset, periodEndLook, replayLockKind, shootoutFocusLook, stepPlayFrame, whistleUserLook, world } from "./sim";
+import { replayOrbitFromEye } from "./replayCameras";
+import { cpuDrillWatchLook, cpuScrimmageWatchOn, installControlsProbe, instantReplayPose, mirrorFreeCamEnds, noteLiveCam, orbitFromOffset, periodEndLook, replayLockKind, shootoutFocusLook, stepPlayFrame, whistleUserLook, world, type ReplayCamFollow } from "./sim";
 import { useGame, type CamMode } from "./store";
 import { BOARD_H, BLUE_X, GOAL_LINE_X, resolveRink, RINK_L, RINK_W } from "./rink.ts";
 
@@ -631,6 +632,79 @@ function snapCrowdFollow(cam: THREE.PerspectiveCamera, mode: CamMode): void {
   _pos.copy(cam.position);
 }
 
+/** Skater the drill camera is already following. The watch shooter, otherwise the user. */
+function drillFollowIndex(): number {
+  if (cpuDrillWatchLook()) {
+    const shooter = world.skaters.find((s) => s.side === "away" && s.kind !== "goalie");
+    return shooter ? world.skaters.indexOf(shooter) : -1;
+  }
+  return world.skaters[world.userId] ? world.userId : -1;
+}
+
+/** Subject already chosen by the rig. A point is period-end ice or an offside spot. */
+function chainFollow(
+  drill: { x: number; y: number; z: number } | null,
+  shoot: { x: number; y: number; z: number } | null,
+  end: { x: number; y: number; z: number } | null,
+  whistle: { x: number; y: number; z: number } | null,
+): ReplayCamFollow {
+  if (drill) {
+    const index = drillFollowIndex();
+    if (index >= 0) return { kind: "skater", index };
+    return { kind: "point", x: drill.x, y: drill.y, z: drill.z };
+  }
+  if (end) return { kind: "point", x: end.x, y: end.y, z: end.z };
+  if (whistle) {
+    if (world.whistle === "offside") return { kind: "point", x: whistle.x, y: whistle.y, z: whistle.z };
+    if (world.lastShooter !== null && world.skaters[world.lastShooter]) {
+      return { kind: "skater", index: world.lastShooter };
+    }
+    if (cpuScrimmageWatchOn()) {
+      const holder = world.puck.owner !== null ? world.skaters[world.puck.owner] : undefined;
+      const cpu = holder ?? world.skaters.find((p) => p.side === "away" && p.kind !== "goalie");
+      const index = cpu ? world.skaters.indexOf(cpu) : -1;
+      if (index >= 0) return { kind: "skater", index };
+    } else if (world.skaters[world.userId]) {
+      return { kind: "skater", index: world.userId };
+    }
+    return { kind: "point", x: whistle.x, y: whistle.y, z: whistle.z };
+  }
+  if (shoot) {
+    const index = world.skaters.findIndex((s) => s.x === shoot.x && s.z === shoot.z);
+    if (index >= 0) return { kind: "skater", index };
+    return { kind: "point", x: shoot.x, y: shoot.y, z: shoot.z };
+  }
+  return { kind: "puck" };
+}
+
+/** Read the pose the rig just wrote. Does not move the camera. */
+function publishLiveCam(
+  cam: THREE.PerspectiveCamera,
+  look: { x: number; y: number; z: number },
+  mode: CamMode,
+  follow: ReplayCamFollow,
+): void {
+  const ui = useGame.getState();
+  if (!ui.playing || ui.paused || world.replay) return;
+  const eye = { x: cam.position.x, y: cam.position.y, z: cam.position.z };
+  const lookPt = { x: look.x, y: look.y, z: look.z };
+  noteLiveCam({
+    camMode: mode,
+    orbit: replayOrbitFromEye(lookPt, eye),
+    orbitCenter: lookPt,
+    pose: {
+      eye,
+      look: lookPt,
+      up: { x: cam.up.x, y: cam.up.y, z: cam.up.z },
+      fov: cam.fov,
+    },
+    homeAttack: world.homeAttack,
+    attackUp: screenUpX(),
+    follow,
+    chaseVelocity: { x: world.puck.vx, z: world.puck.vz },
+  });
+}
+
 function CameraRig() {
   const playing = useGame((s) => s.playing);
   const freeCamLive = useGame((s) => s.freeCamLive);
@@ -812,6 +886,7 @@ function CameraRig() {
       snapCrowdFollow(cam, mode);
       writeCamBasis(cam);
       projectUser(cam);
+      publishLiveCam(cam, _lookSmooth, mode, { kind: "puck" });
       prevMode.current = mode;
       return;
     }
@@ -830,6 +905,13 @@ function CameraRig() {
       _pos.copy(cam.position);
       writeCamBasis(cam);
       projectUser(cam);
+      const fc = world.freeCam;
+      publishLiveCam(cam, { x: fc.tx, y: fc.ty, z: fc.tz }, "freestyle", {
+        kind: "point",
+        x: fc.tx,
+        y: fc.ty,
+        z: fc.tz,
+      });
       prevMode.current = mode;
       return;
     }
@@ -881,6 +963,7 @@ function CameraRig() {
       applyFreeCam(cam);
       writeCamBasis(cam);
       projectUser(cam);
+      publishLiveCam(cam, { x: fc.tx, y: fc.ty, z: fc.tz }, "freestyle", chainFollow(drillCam, shootCam, endCam, whistleCam));
       prevMode.current = activeMode;
       if (playing && !pausedNow) world.camPick = false;
       return;
@@ -1052,6 +1135,12 @@ function CameraRig() {
     if (mode === "classic") aimClassic(cam, _lookSmooth);
     writeCamBasis(state.camera);
     projectUser(state.camera);
+    let follow = chainFollow(drillCam, shootCam, endCam, whistleCam);
+    if (follow.kind === "puck" && mode === "chase" && holder) {
+      const index = world.skaters.indexOf(holder);
+      if (index >= 0) follow = { kind: "skater", index };
+    }
+    publishLiveCam(cam, _lookSmooth, mode, follow);
     if (playing && !pausedNow) world.camPick = false;
   });
 

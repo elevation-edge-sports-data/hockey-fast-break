@@ -245,6 +245,18 @@ function puckPossessBlend(stride: number): number {
   return (1 - Math.cos(stride)) * 0.5;
 }
 
+const CROSSFADE_SEC = 0.16;
+type Cross = { from: string; to: string; start: number };
+const crossfade = new Map<number, Cross>();
+const lastName = new Map<number, string>();
+
+function isContinuousStride(name: string): boolean {
+  return name === "strideLeft" || name === "strideRight";
+}
+function isContinuousSpeed(name: string): boolean {
+  return name === "speedPuckLeft" || name === "speedPuckRight";
+}
+
 /** Write the first pose, then slerp toward the second. t is 0 at the first and 1 at the second. */
 export function applyBlendedPoseJoints(
   fromName: string,
@@ -320,17 +332,58 @@ export function poseHasJoint(name: string | null, id: PoseJointId): boolean {
 export function stampPoseOverride(index: number, s: Skater, groups: Partial<Record<PoseJointId, Object3D | null>>): boolean {
   const name = namedPoseFor(s, index);
   if (!name) return false;
-  // Held rage1 and goalieRage1 are stills. Live smash blends those into the *2 poses.
+
+  // Continuous stride cycles (no hard switch). Same cosine phase as puck possess.
+  if (!world.poseHold && isContinuousStride(name) && (live.strideLeft || live.strideRight)) {
+    const ok = applyBlendedPoseJoints("strideLeft", "strideRight", puckPossessBlend(s.stride), groups);
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
+    return ok;
+  }
+  if (!world.poseHold && isContinuousSpeed(name) && (live.speedPuckLeft || live.speedPuckRight)) {
+    const ok = applyBlendedPoseJoints("speedPuckLeft", "speedPuckRight", puckPossessBlend(s.stride), groups);
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
+    return ok;
+  }
+
+  // Existing special blends
   if (!world.poseHold && name === "rage1" && s.kind !== "goalie" && s.smashKind > 0 && (live.rage1 || live.rage2)) {
-    return applyBlendedPoseJoints("rage1", "rage2", ragePoseBlend(s.smash, s.smashHit), groups);
+    const ok = applyBlendedPoseJoints("rage1", "rage2", ragePoseBlend(s.smash, s.smashHit), groups);
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
+    return ok;
   }
   if (!world.poseHold && name === "goalieRage1" && s.smashKind > 0 && (live.goalieRage1 || live.goalieRage2)) {
-    return applyBlendedPoseJoints("goalieRage1", "goalieRage2", ragePoseBlend(s.smash, s.smashHit), groups);
+    const ok = applyBlendedPoseJoints("goalieRage1", "goalieRage2", ragePoseBlend(s.smash, s.smashHit), groups);
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
+    return ok;
   }
-  // Editor stills apply the selected pose. Live play blends puckPossess1 into puckPossess2.
   if (!world.poseHold && name === "puckPossess1" && (live.puckPossess1 || live.puckPossess2)) {
-    return applyBlendedPoseJoints("puckPossess1", "puckPossess2", puckPossessBlend(s.stride), groups);
+    const ok = applyBlendedPoseJoints("puckPossess1", "puckPossess2", puckPossessBlend(s.stride), groups);
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
+    return ok;
   }
+
+  // General crossfade on named-pose change
+  const prev = lastName.get(s.id);
+  if (prev && prev !== name && !world.poseHold) {
+    let cf = crossfade.get(s.id);
+    if (!cf || cf.to !== name) {
+      cf = { from: prev, to: name, start: world.time };
+      crossfade.set(s.id, cf);
+    }
+    const u = Math.min(1, (world.time - cf.start) / CROSSFADE_SEC);
+    if (u < 1 && live[cf.from]) {
+      return applyBlendedPoseJoints(cf.from, name, u, groups);
+    }
+    crossfade.delete(s.id);
+  }
+
+  lastName.set(s.id, name);
+  crossfade.delete(s.id);
   if (!live[name]) return false;
   return applyPoseJoints(name, groups);
 }
