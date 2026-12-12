@@ -54,7 +54,7 @@ const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
 
-const { resetWorld, stepSim, world, stickBlade } = sim;
+const { resetWorld, stepSim, world, stickBlade, setSimRandom } = sim;
 const { inferNamedPose } = poses;
 const { useGame, hudReleaseName } = store;
 const { setInjectedKeys, setInjectedAim, setInjectedStart } = input;
@@ -456,12 +456,11 @@ test("full sauce reaches the top of the net and a tap sauce stays low", () => {
   holdSelect(true);
   pressPass();
   clockMs += 1200;
-  const real = Math.random;
-  Math.random = () => 0;
+  setSimRandom(() => 0);
   try {
     releasePass();
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
   assertSpeed(1.2);
   assertHud(1.2, "saucer");
@@ -494,12 +493,11 @@ function boardSauce(roll) {
   holdSelect(true);
   pressPass();
   clockMs += 1200;
-  const real = Math.random;
-  Math.random = () => roll;
+  setSimRandom(() => roll);
   try {
     releasePass();
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
 }
 
@@ -855,12 +853,11 @@ test("an open-ice sauce never holds a plateau", () => {
     step(1);
     clockMs += Math.min(passS, sauceS) * 1000;
     step(1);
-    const real = Math.random;
-    Math.random = () => 0;
+    setSimRandom(() => 0);
     try {
       releasePass();
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
     return nearPeakHold();
   }
@@ -915,12 +912,11 @@ function glassPeakHold(passS, sauceS, x) {
   clockMs += Math.min(passS, sauceS) * 1000;
   step(1);
   plantBlade(x, wallZ);
-  const real = Math.random;
-  Math.random = () => 0;
+  setSimRandom(() => 0);
   try {
     releasePass();
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
   const launchVx = world.puck.vx;
   for (const s of world.skaters) {
@@ -1358,13 +1354,12 @@ test("a partial saucer lands flat and a full saucer bounces once", () => {
     step(1);
     clockMs += ms;
     step(1);
-    const real = Math.random;
-    Math.random = () => 0;
+    setSimRandom(() => 0);
     holdSelect(false);
     try {
       step(1);
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
   }
   function firstIce(pin) {
@@ -1460,13 +1455,12 @@ test("a full sauce releases on Select as soon as the meter fills", () => {
   assert.ok(full.sauce > 0.99, `sauce ${full.sauce}`);
   assert.equal(full.chargeKind, null);
   assert.equal(world.puck.owner, user().id);
-  const real = Math.random;
-  Math.random = () => 0;
+  setSimRandom(() => 0);
   holdSelect(false);
   try {
     step(1);
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
   assert.equal(world.puck.owner, null);
   assertSpeed(0);
@@ -1498,13 +1492,12 @@ test("full sauce landing follows the zone, and the ice takes speed with charge",
     step(1);
     clockMs += 1100;
     step(1);
-    const real = Math.random;
-    Math.random = () => roll;
+    setSimRandom(() => roll);
     holdSelect(false);
     try {
       step(1);
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
   }
   function track() {
@@ -1652,12 +1645,11 @@ test("a cpu goalie saucer arcs up and keeps its pass speed", () => {
       s.vx = 0;
       s.vz = 0;
     }
-    const real = Math.random;
-    Math.random = () => 0.05;
+    setSimRandom(() => 0.05);
     try {
       step(1);
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
   }
   release(true);
@@ -1836,13 +1828,12 @@ test("a full Select sauce down ice does not whistle into the crowd", () => {
   step(1);
   clockMs += 1100;
   step(1);
-  const real = Math.random;
-  Math.random = () => 0;
+  setSimRandom(() => 0);
   holdSelect(false);
   try {
     step(1);
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
   assert.equal(useGame.getState().shotKind, "saucer");
   let peak = world.puck.y;
@@ -2120,12 +2111,11 @@ test("length and board clamps stay off", () => {
     step(1);
     clockMs += 1000;
     step(1);
-    const real = Math.random;
-    Math.random = () => 0;
+    setSimRandom(() => 0);
     try {
       releasePass();
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
     let peak = world.puck.y;
     for (let i = 0; i < 90; i++) {
@@ -2174,8 +2164,7 @@ test("length and board clamps stay off", () => {
     world.shotWindupT = 0;
     world.windupCancel = false;
     setInjectedAim(0, 0);
-    const real = Math.random;
-    Math.random = () => 0.2;
+    setSimRandom(() => 0.2);
     try {
       setInjectedKeys(["KeyF"]);
       step(1);
@@ -2211,7 +2200,7 @@ test("length and board clamps stay off", () => {
       }
       return { vy, peak, iceBefore };
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
   }
   const high = lengthFlight();

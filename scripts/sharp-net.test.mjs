@@ -42,7 +42,7 @@ const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
 
-const { resetWorld, stepSim, world, stickBlade } = sim;
+const { resetWorld, stepSim, world, stickBlade, setSimRandom } = sim;
 const { useGame } = store;
 const { setInjectedKeys, setInjectedAim } = input;
 const { GOAL_LINE_X, GOAL_H, GOAL_W, FACEOFF_EZ_X, FACEOFF_SPOT_Z, cageDepthAt } = rink;
@@ -232,8 +232,7 @@ test("a high-angle near-post hit can still go in, and a goal-line one bounces ou
     setInjectedKeys(["KeyF"]);
     step(1);
     putBlade(GOAL_LINE_X - fromLine, FACEOFF_SPOT_Z + 1.8);
-    const real = Math.random;
-    Math.random = () => 0.1;
+    setSimRandom(() => 0.1);
     let deepest = world.puck.x;
     try {
       setInjectedKeys([]);
@@ -244,7 +243,7 @@ test("a high-angle near-post hit can still go in, and a goal-line one bounces ou
         if (world.puck.vx < -0.3) break;
       }
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
     return { vx: world.puck.vx, deepest, x: world.puck.x };
   }
@@ -263,13 +262,12 @@ test("a shot from below the goal line does not travel behind the net", () => {
     setInjectedKeys(["KeyF"]);
     step(1);
     putBlade(GOAL_LINE_X + 1.4, FACEOFF_SPOT_Z + 1.6);
-    const real = Math.random;
-    Math.random = () => roll;
+    setSimRandom(() => roll);
     try {
       setInjectedKeys([]);
       step(1);
     } finally {
-      Math.random = real;
+      setSimRandom(null);
     }
     assert.equal(world.puck.owner, null, `roll ${roll} did not shoot`);
     const mouth = GOAL_LINE_X;

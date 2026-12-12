@@ -42,7 +42,7 @@ const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
 
-const { resetWorld, stepSim, world, stickBlade } = sim;
+const { resetWorld, stepSim, world, stickBlade, setSimRandom } = sim;
 const { useGame } = store;
 const { setInjectedKeys, setInjectedAim } = input;
 const { GOAL_LINE_X, GOAL_W, GOAL_H, RINK_W, RINK_L, CORNER_R, reflectBoard, BOARD_BOUNCE_DAMP } = rink;
@@ -129,12 +129,11 @@ function launch(x, y, z, vx, vy, vz) {
 }
 
 function withRoll(roll, fn) {
-  const real = Math.random;
-  Math.random = () => roll;
+  setSimRandom(() => roll);
   try {
     fn();
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
 }
 
@@ -566,8 +565,7 @@ function rideRim(roll, seconds) {
     s.hit = 0;
     s.poke = 0;
   }
-  const real = Math.random;
-  Math.random = () => roll;
+  setSimRandom(() => roll);
   const hist = [];
   let left = null;
   let straightLate = false;
@@ -596,7 +594,7 @@ function rideRim(roll, seconds) {
       }
     }
   } finally {
-    Math.random = real;
+    setSimRandom(null);
   }
   return { left, straightLate };
 }

@@ -91,7 +91,7 @@ const server = await createServer({
   optimizeDeps: { noDiscovery: true },
 });
 after(() => {
-  Math.random = realRandom;
+  clearSimSeed();
   return server.close();
 });
 
@@ -100,7 +100,7 @@ const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
 
-const { resetWorld, stepSim, world, setCpuDrillProbe, setCpuDrillSpot, resetCpuDrillAccuracy, cpuDrillAccuracy } = sim;
+const { resetWorld, stepSim, world, setCpuDrillProbe, setCpuDrillSpot, resetCpuDrillAccuracy, cpuDrillAccuracy, setSimSeed, clearSimSeed } = sim;
 const { useGame } = store;
 const { setInjectedKeys } = input;
 const { GOAL_LINE_X, BLUE_X, FACEOFF_EZ_X, FACEOFF_SPOT_Z } = rink;
@@ -109,7 +109,6 @@ const DT = 1 / 60;
 const SEED = 1;
 const SHOTS = 20;
 const TIMEOUT_S = 60;
-const realRandom = Math.random;
 
 const SPOTS = [
   { name: "attacking faceoff dot (+z)", x: FACEOFF_EZ_X, z: FACEOFF_SPOT_Z },
@@ -117,19 +116,8 @@ const SPOTS = [
   { name: "center ice", x: 0, z: 0 },
 ];
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function rand() {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function boot() {
-  Math.random = mulberry32(SEED);
+  setSimSeed(SEED);
   setInjectedKeys([]);
   const ui = useGame.getState();
   ui.setClockMode("drill");
@@ -238,6 +226,6 @@ test(`CPU shot accuracy from three spots on ${TARGETS} targets`, () => {
   const second = SPOTS.map(sampleSpot);
   sameSample(first, second);
   report(first);
-  Math.random = realRandom;
+  clearSimSeed();
   setCpuDrillProbe(false);
 });

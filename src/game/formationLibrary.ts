@@ -1,3 +1,4 @@
+import type { Actions } from "./input";
 import { lerpAngle } from "./iceMark";
 import { GOAL_LINE_X, RINK_L } from "./rink";
 import {
@@ -6,6 +7,7 @@ import {
   world,
   type GoalieDecisionSnap,
   type GoalieZKind,
+  type ReplayCamBasis,
   type ReplayCamSample,
   type Skater,
   type SkaterKind,
@@ -58,6 +60,12 @@ export type FormationFrame = {
   controlledId?: number;
   /** Camera that was on screen. Older files omit it. */
   cam?: ReplayCamSample;
+  /** Resolved controls for this frame. Older files omit it. */
+  actions?: Actions;
+  /** Camera basis that interpreted the stick. Older files omit it. */
+  camBasis?: ReplayCamBasis;
+  /** Session seed. Present on the first frame of a download. Older files omit it. */
+  seed?: number;
   original: FormationSide;
   adjusted: FormationSide;
 };
@@ -121,6 +129,12 @@ function optionalNum(v: unknown): number | undefined {
   if (v == null) return undefined;
   const n = num(v);
   return n === null ? undefined : n;
+}
+
+/** A missing or out-of-range seed is dropped. Zero is a real seed. It does not reject the frame. */
+function optionalSeed(v: unknown): number | undefined {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 0xffffffff) return undefined;
+  return v;
 }
 
 /** A missing, non-numeric, or zero speed is omitted. It does not reject the frame. */
@@ -289,6 +303,90 @@ function attackSign(v: unknown): 1 | -1 | null {
   return v === 1 || v === -1 ? v : null;
 }
 
+const ACTION_NUMBERS = [
+  "moveX",
+  "moveY",
+  "orbitX",
+  "orbitY",
+  "aHoldFor",
+  "selectHoldFor",
+  "startHoldFor",
+  "aimX",
+  "aimY",
+  "arrowX",
+  "arrowY",
+  "stickX",
+  "stickY",
+] as const;
+
+const ACTION_BOOLS = [
+  "burst",
+  "aEdge",
+  "aTap",
+  "aHoldRel",
+  "aHeld",
+  "aDown",
+  "xEdge",
+  "xTap",
+  "xHoldRel",
+  "xHeld",
+  "xDown",
+  "yEdge",
+  "yHeld",
+  "yDown",
+  "bEdge",
+  "bDown",
+  "r3Edge",
+  "pausePress",
+  "ltEdge",
+  "ltDown",
+  "rtEdge",
+  "rtDown",
+  "lbEdge",
+  "lbDown",
+  "rbEdge",
+  "rbDown",
+  "viewPress",
+  "viewDown",
+  "startDown",
+  "zoomIn",
+  "zoomOut",
+  "keyA",
+] as const;
+
+/** A missing or bad action log is dropped. It does not reject the frame. */
+function optionalActions(v: unknown): Actions | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const raw = v as Record<string, unknown>;
+  const out = {} as Actions;
+  for (const key of ACTION_NUMBERS) {
+    const n = num(raw[key]);
+    if (n === null) return undefined;
+    out[key] = n;
+  }
+  for (const key of ACTION_BOOLS) {
+    if (typeof raw[key] !== "boolean") return undefined;
+    out[key] = raw[key];
+  }
+  if (raw.padKind !== "Keyboard" && raw.padKind !== "Gamepad") return undefined;
+  if (raw.padName !== null && typeof raw.padName !== "string") return undefined;
+  out.padKind = raw.padKind;
+  out.padName = raw.padName;
+  return out;
+}
+
+/** A missing or bad stick basis is dropped. It does not reject the frame. */
+function optionalCamBasis(v: unknown): ReplayCamBasis | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const b = v as Record<string, unknown>;
+  const camFx = num(b.camFx);
+  const camFz = num(b.camFz);
+  const camRx = num(b.camRx);
+  const camRz = num(b.camRz);
+  if (camFx === null || camFz === null || camRx === null || camRz === null) return undefined;
+  return { camFx, camFz, camRx, camRz };
+}
+
 /** A missing or bad camera sample is dropped. It does not reject the frame. */
 function optionalCam(v: unknown): ReplayCamSample | undefined {
   if (v == null || typeof v !== "object") return undefined;
@@ -360,12 +458,18 @@ function asFrame(v: unknown): FormationFrame | null {
   const userId = optionalNum(f.userId);
   const controlledId = optionalNum(f.controlledId);
   const cam = optionalCam(f.cam);
+  const actions = optionalActions(f.actions);
+  const camBasis = optionalCamBasis(f.camBasis);
+  const seed = optionalSeed(f.seed);
   return {
     frame,
     time,
     ...(userId !== undefined ? { userId } : {}),
     ...(controlledId !== undefined ? { controlledId } : {}),
     ...(cam ? { cam } : {}),
+    ...(actions ? { actions } : {}),
+    ...(camBasis ? { camBasis } : {}),
+    ...(seed !== undefined ? { seed } : {}),
     original,
     adjusted,
   };

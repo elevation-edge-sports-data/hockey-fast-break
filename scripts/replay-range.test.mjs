@@ -56,6 +56,9 @@ const {
   markReplayRange,
   exportReplayRange,
   replayRangeMarkPcts,
+  setSimSeed,
+  clearSimSeed,
+  simSeedNow,
 } = sim;
 const { useGame } = store;
 const { setInjectedKeys } = input;
@@ -219,8 +222,20 @@ test("marks export the inclusive span and leave the scrubber free", () => {
       assert.equal(frame.time, frame.frame / 60);
       assert.deepEqual(frame.original, frame.adjusted);
       assert.ok(frame.original.players.length > 0);
-      const keys = ["adjusted", "ai", "frame", "original", "time", "userId", "oneTimerArmed", "oneTimerUntil", "lastPassTo"];
-      if (i === 0) keys.push("settings");
+      const keys = [
+        "actions",
+        "adjusted",
+        "ai",
+        "camBasis",
+        "frame",
+        "original",
+        "time",
+        "userId",
+        "oneTimerArmed",
+        "oneTimerUntil",
+        "lastPassTo",
+      ];
+      if (i === 0) keys.push("settings", "seed");
       if (frame.collision) keys.push("collision");
       assert.deepEqual(Object.keys(frame).sort(), keys.sort());
       assert.equal(frame.userId, world.userId);
@@ -314,6 +329,119 @@ test("marks export the inclusive span and leave the scrubber free", () => {
     if (replayFrameLocked()) toggleReplayFrameLock();
     stopPauseReplay();
     setInjectedKeys([]);
+  }
+});
+
+test("a replay frame stores that step's actions and camera basis", () => {
+  useGame.getState().setClockMode("practice");
+  useGame.getState().setPlaying(true);
+  useGame.getState().setPaused(false);
+  resetWorld();
+  useGame.getState().setPlaying(true);
+  useGame.getState().setPaused(false);
+  world.faceoff = false;
+  world.faceoffPhase = "live";
+  world.stoppage = false;
+  world.whistle = null;
+  world.camFx = 1;
+  world.camFz = 0;
+  world.camRx = 0;
+  world.camRz = 1;
+  setInjectedKeys([]);
+  for (let i = 0; i < 12; i++) stepSim(DT);
+  world.camFx = 0;
+  world.camFz = 1;
+  world.camRx = -1;
+  world.camRz = 0;
+  setInjectedKeys(["KeyD", "KeyF"]);
+  stepSim(DT);
+  setInjectedKeys([]);
+  stepSim(DT);
+  useGame.getState().setPaused(true);
+  try {
+    assert.equal(beginPauseReplay(), true);
+    world.replayPlaying = false;
+    seekReplay(1);
+    markReplayRange();
+    seekReplay(0);
+    markReplayRange();
+    const range = exportReplayRange();
+    assert.ok(range.length >= 2);
+    const held = range[range.length - 2];
+    const released = range[range.length - 1];
+    assert.equal(held.actions.moveX, 1);
+    assert.equal(held.actions.moveY, 0);
+    assert.equal(held.actions.xDown, true);
+    assert.equal(held.actions.xEdge, true);
+    assert.equal(released.actions.moveX, 0);
+    assert.equal(released.actions.xDown, false);
+    assert.equal(released.actions.xTap, true);
+    assert.equal(range[0].camBasis.camFx, 1);
+    assert.deepEqual(held.camBasis, { camFx: 0, camFz: 1, camRx: -1, camRz: 0 });
+    assert.deepEqual(released.camBasis, held.camBasis);
+    const parsed = parseFormationJson(JSON.stringify(range));
+    assert.ok(Array.isArray(parsed), parsed);
+    assert.deepEqual(parsed[parsed.length - 2].actions, held.actions);
+    assert.deepEqual(parsed[parsed.length - 1].actions, released.actions);
+    assert.deepEqual(parsed[parsed.length - 2].camBasis, held.camBasis);
+    const broken = structuredClone(parsed[0]);
+    broken.actions = { moveX: "no" };
+    broken.camBasis = { camFx: 1 };
+    const kept = parseFormationJson(JSON.stringify([broken]));
+    assert.ok(Array.isArray(kept), kept);
+    assert.equal(kept[0].actions, undefined);
+    assert.equal(kept[0].camBasis, undefined);
+    assert.equal(kept[0].frame, broken.frame);
+    const shotT = world.replayT;
+    assert.equal(toggleReplayFrameLock(), true);
+    const shot = exportReplayFrame();
+    assert.deepEqual(shot.actions, range[Math.floor(shotT * 60)].actions);
+    assert.deepEqual(shot.camBasis, range[Math.floor(shotT * 60)].camBasis);
+  } finally {
+    if (replayFrameLocked()) toggleReplayFrameLock();
+    stopPauseReplay();
+    setInjectedKeys([]);
+    world.camFx = 1;
+    world.camFz = 0;
+    world.camRx = 0;
+    world.camRz = 1;
+    useGame.getState().setPaused(false);
+  }
+});
+
+test("a forced seed stays for the session and is stored once", () => {
+  setSimSeed(0x5eed);
+  try {
+    assert.equal(simSeedNow(), 0x5eed);
+    resetWorld({ keepScore: true });
+    assert.equal(simSeedNow(), 0x5eed);
+    const { maxT, last } = bootReplay();
+    assert.equal(simSeedNow(), 0x5eed);
+    markFrame(0, last, maxT);
+    markFrame(last, last, maxT);
+    const range = exportReplayRange();
+    assert.equal(range[0].seed, 0x5eed);
+    assert.equal(
+      range.slice(1).some((frame) => Object.prototype.hasOwnProperty.call(frame, "seed")),
+      false,
+    );
+    const parsed = parseFormationJson(JSON.stringify(range));
+    assert.ok(Array.isArray(parsed), parsed);
+    assert.equal(parsed[0].seed, 0x5eed);
+    const again = parseFormationJson(JSON.stringify(parsed));
+    assert.equal(again[0].seed, 0x5eed);
+    const broken = structuredClone(parsed[0]);
+    broken.seed = -1;
+    const kept = parseFormationJson(JSON.stringify([broken]));
+    assert.ok(Array.isArray(kept), kept);
+    assert.equal(kept[0].seed, undefined);
+    assert.equal(kept[0].frame, broken.frame);
+  } finally {
+    if (replayFrameLocked()) toggleReplayFrameLock();
+    stopPauseReplay();
+    clearSimSeed();
+    setInjectedKeys([]);
+    useGame.getState().setPaused(false);
   }
 });
 
@@ -411,6 +539,11 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
       full.slice(1).some((frame) => Object.prototype.hasOwnProperty.call(frame, "settings")),
       false,
     );
+    assert.equal(full[0].seed, simSeedNow());
+    assert.equal(
+      full.slice(1).some((frame) => Object.prototype.hasOwnProperty.call(frame, "seed")),
+      false,
+    );
     assert.deepEqual(Object.keys(settings).sort(), [
       "checkedPass",
       "clamps",
@@ -487,6 +620,14 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     assert.equal(parsed.length, full.length);
     assert.equal(parsed[0].frame, full[0].frame);
     assert.equal(parsed[0].settings, undefined);
+    assert.equal(parsed[0].seed, full[0].seed);
+    assert.deepEqual(parsed[0].actions, full[0].actions);
+    assert.deepEqual(parsed[0].camBasis, full[0].camBasis);
+    const roundTrip = parseFormationJson(JSON.stringify(parsed));
+    assert.ok(Array.isArray(roundTrip), roundTrip);
+    assert.equal(roundTrip[0].seed, full[0].seed);
+    assert.deepEqual(roundTrip[0].actions, full[0].actions);
+    assert.deepEqual(roundTrip[0].camBasis, full[0].camBasis);
     assert.equal(parsed[0].original.players.length, full[0].original.players.length);
 
     ui.setFriction(0.9);
@@ -533,6 +674,11 @@ test("a downloaded replay keeps one settings snapshot from the start of the clip
     assert.equal(tail[0].settings.kits.home.id, 4);
     assert.equal(
       tail.slice(1).some((frame) => Object.prototype.hasOwnProperty.call(frame, "settings")),
+      false,
+    );
+    assert.equal(tail[0].seed, full[0].seed);
+    assert.equal(
+      tail.slice(1).some((frame) => Object.prototype.hasOwnProperty.call(frame, "seed")),
       false,
     );
     markFrame(0, tailLast, tailMax);

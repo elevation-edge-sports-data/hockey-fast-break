@@ -35,6 +35,9 @@ import {
 } from "./rink";
 import { BUTTERFLY_STANCE_DROP, GOALIE_CORNER_Y0, GOALIE_STICK_LEN, GOALIE_Z, goalieRaisedHandCovers } from "./goalieStance";
 import { readActions, setInjectedKeys, windowHasInputFocus, type Actions } from "./input";
+import { beginSimSession, clearSimSeed, setSimRandom, setSimSeed, simRand, simSeedNow } from "./rng";
+
+export { clearSimSeed, setSimRandom, setSimSeed, simSeedNow };
 import { clampIceMark, cycleMarkLock } from "./iceMark";
 import { burstCarryLocal, dekePuckLocal, neutralCarryBlend, possessCarryLocal, skaterKnobLocal, skaterPlateLocal, skillCarryLocal, SKATER_STICK_LEN } from "./stickSide";
 import {
@@ -1141,8 +1144,8 @@ function parkFaceoffWingers(skaters: Skater[], homeDot: number, awayDot: number)
 }
 
 function placeFaceoff(skaters: Skater[]): { userId: number; homeDot: number; awayDot: number } {
-  centerWideWingSign.home = Math.random() < 0.5 ? 1 : -1;
-  centerWideWingSign.away = Math.random() < 0.5 ? 1 : -1;
+  centerWideWingSign.home = simRand() < 0.5 ? 1 : -1;
+  centerWideWingSign.away = simRand() < 0.5 ? 1 : -1;
   const homeSkate = skaters.filter((s) => s.side === "home" && s.kind !== "goalie");
   // The center takes the dot. With no forwards, defenders stay on the
   // defense line and the goalie stays in the crease.
@@ -1170,6 +1173,16 @@ function placeFaceoff(skaters: Skater[]): { userId: number; homeDot: number; awa
   const awayDot = foe?.id ?? -1;
   parkFaceoffWingers(skaters, homeDot, awayDot);
   return { userId, homeDot, awayDot };
+}
+
+/**
+ * Set when a goal is registered. A goalie must not become the owner again
+ * until resetSkaters starts the next faceoff.
+ */
+let goalScoredClaimLock = false;
+
+function goalieClaimBlocked(): boolean {
+  return goalScoredClaimLock;
 }
 
 function resetSkaters(): void {
@@ -1250,7 +1263,7 @@ function resetSkaters(): void {
   world.faceoffAimX = 0;
   world.faceoffAimY = 0;
   if (!refLaneLocked) {
-    world.refLane = Math.random() < 0.5 ? 1 : -1;
+    world.refLane = simRand() < 0.5 ? 1 : -1;
     refLaneLocked = true;
   }
   placeRefsForFaceoff();
@@ -1264,6 +1277,7 @@ function resetSkaters(): void {
   goaliePlayReleaseUntil.clear();
   mountedPoseById = null;
   goalieDiveSave.clear();
+  goalScoredClaimLock = false;
   world.whistle = null;
   world.lastShotSlap = false;
   world.lastShotBackhand = false;
@@ -2253,25 +2267,25 @@ function spawnDrillGhost(p: Puck, strike = false): void {
 
 /** Knocked board piece. `awayFromNet` is +1 or -1 toward center ice. */
 function spawnLooseTarget(x: number, y: number, z: number, awayFromNet: number, w: number, h: number, pts: number): void {
-  const kick = 3.4 + Math.random() * 2.1;
+  const kick = 3.4 + simRand() * 2.1;
   world.drillCards.push({
     x,
     y,
     z,
     vx: awayFromNet * kick,
-    vy: 1.15 + Math.random() * 1.5,
-    vz: world.puck.vz * 0.05 + (Math.random() - 0.5) * 1.7,
-    rx: (Math.random() - 0.5) * 0.25,
-    ry: (Math.random() - 0.5) * 0.45,
-    rz: Math.PI / 2 + (Math.random() - 0.5) * 0.18,
-    sx: (Math.random() - 0.5) * 16,
-    sy: (Math.random() - 0.5) * 12,
-    sz: (Math.random() < 0.5 ? -1 : 1) * (9 + Math.random() * 8),
+    vy: 1.15 + simRand() * 1.5,
+    vz: world.puck.vz * 0.05 + (simRand() - 0.5) * 1.7,
+    rx: (simRand() - 0.5) * 0.25,
+    ry: (simRand() - 0.5) * 0.45,
+    rz: Math.PI / 2 + (simRand() - 0.5) * 0.18,
+    sx: (simRand() - 0.5) * 16,
+    sy: (simRand() - 0.5) * 12,
+    sz: (simRand() < 0.5 ? -1 : 1) * (9 + simRand() * 8),
     w,
     h,
     pts,
     age: 0,
-    flutter: Math.random() * Math.PI * 2,
+    flutter: simRand() * Math.PI * 2,
   });
 }
 
@@ -2900,6 +2914,8 @@ function tickDrill(
 }
 
 export function resetWorld(opts?: { keepScore?: boolean; keepReplay?: boolean }): void {
+  // A faceoff keeps the session stream. A new game draws a new seed.
+  if (!opts?.keepScore) beginSimSession();
   periodEndUserPlay = false;
   shelfSettleT = 0;
   if (!opts?.keepScore) disarmCpuKitCycle();
@@ -3422,14 +3438,14 @@ let faceoffBackSwingAt = Infinity;
 function armFaceoffBackSkate(): void {
   faceoffBackId = -1;
   faceoffBackSwingAt = Infinity;
-  if (Math.random() > FACEOFF_BACK_P) return;
+  if (simRand() > FACEOFF_BACK_P) return;
   const cpu = world.skaters.filter(
     (s) => s.id !== world.userId && s.kind !== "goalie" && s.id !== world.homeDot && s.id !== world.awayDot,
   );
   const defs = cpu.filter((s) => s.kind === "defense");
   const pool = defs.length > 0 ? defs : cpu;
   if (pool.length === 0) return;
-  const pick = pool[Math.floor(Math.random() * pool.length)]!;
+  const pick = pool[Math.floor(simRand() * pool.length)]!;
   faceoffBackId = pick.id;
   faceoffBackSwingAt = world.time + 0.5;
 }
@@ -5671,19 +5687,19 @@ let shootoutArc: ShootoutArc | null = null;
 function shootoutArcFor(): ShootoutArc {
   const n = world.shootout?.attempts.length ?? 0;
   if (shootoutArc && shootoutArc.n === n) return shootoutArc;
-  const boards: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+  const boards: 1 | -1 = simRand() < 0.5 ? 1 : -1;
   const arc: ShootoutArc = {
     n,
     boards,
-    wide: 8.4 + Math.random() * 2.6,
-    turnAt: 15.2 + Math.random() * 6.2,
-    release: 6.3 + Math.random() * 2.5,
+    wide: 8.4 + simRand() * 2.6,
+    turnAt: 15.2 + simRand() * 6.2,
+    release: 6.3 + simRand() * 2.5,
     slotZ: 0,
-    deke: Math.random() < 0.84,
+    deke: simRand() < 0.84,
     deked: false,
-    coastUntil: Math.random() < 0.55 ? 0 : -1,
+    coastUntil: simRand() < 0.55 ? 0 : -1,
   };
-  arc.slotZ = boards * (0.35 + Math.random() * 1.45);
+  arc.slotZ = boards * (0.35 + simRand() * 1.45);
   shootoutArc = arc;
   return arc;
 }
@@ -5727,7 +5743,7 @@ function thinkShootoutCarry(s: Skater): CarrierWish {
   const distMouth = (mouth - s.x) * attack;
   const curling = distMouth <= arc.turnAt;
   const nearNet = distMouth < arc.release + 2.8 && distMouth > 4.4;
-  if (arc.coastUntil === 0 && nearNet) arc.coastUntil = world.time + 0.14 + Math.random() * 0.16;
+  if (arc.coastUntil === 0 && nearNet) arc.coastUntil = world.time + 0.14 + simRand() * 0.16;
   const coasting = arc.coastUntil > world.time;
   const mag = coasting ? 0 : 1;
   const burst = !coasting;
@@ -5779,7 +5795,7 @@ function cpuStallWish(s: Skater, attack: number, distMouth: number): CarrierWish
   }
   const idle = userIdle();
   const shootOk =
-    Math.random() <
+    simRand() <
     (idle ? 0.52 : 0.28) + cpuMul("off") * (idle ? 0.5 : 0.72) + (whiffHot() ? 0.42 : 0);
   if (
     shootOk &&
@@ -5827,7 +5843,7 @@ function thinkCarrier(s: Skater): CarrierWish {
       Math.abs(s.z) < 3.2;
     const shootOk =
       s.side !== "away" ||
-      Math.random() <
+      simRand() <
         (idle ? 0.52 : 0.28) + cpuMul("off") * (idle ? 0.5 : 0.72) + (whiffHot() ? 0.42 : 0);
     if (wantShot && shootOk && !(s.side === "home" && s.id !== world.userId)) {
       if (s.side === "away" && s.id !== world.userId) {
@@ -11362,6 +11378,36 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     loosePassChase = false;
     matePuckChase = false;
   }
+  // Named receiver. A board carom sits 2.2 m off the glass and turns him
+  // back inside while the puck stays on the rail. Keep the coast intercept
+  // and face that point until the pass is missed.
+  if (passToMe && !passClearlyMissed(s) && s.id !== world.userId && s.kind !== "goalie") {
+    const meet = ontoPassPuck(s);
+    c.tx = meet.x;
+    c.tz = meet.z;
+    pointReceive = false;
+    oneTimerMeet = false;
+    loosePassChase = false;
+    matePuckChase = false;
+    shapeHold = false;
+    stackHold = false;
+    rushJoin = false;
+    cornerHold = false;
+    breakoutHold = false;
+    ozHoldSkate = false;
+    netCrash = false;
+    wallChase = false;
+    retrieving = false;
+    openEnd = 0;
+    wrapDeep = false;
+    const faceX = meet.x - s.x;
+    const faceZ = meet.z - s.z;
+    if (Math.hypot(faceX, faceZ) > 0.35) {
+      s.yaw = turnToward(s.yaw, faceX, faceZ, 8, 0.016);
+    } else {
+      s.yaw = turnToward(s.yaw, puck.x - s.x, puck.z - s.z, 8, 0.016);
+    }
+  }
   const meet =
     passToMe ||
     oneTimerMeet ||
@@ -12274,7 +12320,7 @@ function goaliePlayLoose(g: Skater): boolean {
   if (prev && prev.key === key) return prev.yes;
   let yes = true;
   if (band === "no") yes = false;
-  else if (band === "risk") yes = !attackerPressingNet(g) && Math.random() < 0.65;
+  else if (band === "risk") yes = !attackerPressingNet(g) && simRand() < 0.65;
   playLooseMem.set(g.id, { key, yes });
   return yes;
 }
@@ -12656,7 +12702,7 @@ function takeCpuGoaliePlay(
 ): "outlet" | "sauce" | "clear" | "shot" {
   const w = [outlet, sauce, clear, shot].map((n) => Math.max(0, n));
   const sum = w[0]! + w[1]! + w[2]! + w[3]! || 1;
-  let roll = Math.random() * sum;
+  let roll = simRand() * sum;
   if ((roll -= w[0]!) <= 0) return "outlet";
   if ((roll -= w[1]!) <= 0) return "sauce";
   if ((roll -= w[2]!) <= 0) return "clear";
@@ -12847,7 +12893,7 @@ function goalieKeepsIcePass(g: Skater, y: number): boolean {
 
 /** Same hold a goalie uses after a pad catch. The pass is not a new release. */
 function grantGoalieIcePass(g: Skater): void {
-  if (shootoutBlocksPuckPlay()) return;
+  if (shootoutBlocksPuckPlay() || goalieClaimBlocked()) return;
   const puck = world.puck;
   const hold = goaliePuckHold(g);
   if (!segmentHitsCage(puck.x, puck.z, hold.x, hold.z)) {
@@ -13008,12 +13054,34 @@ function goalieLineIntercept(s: Skater): { x: number; z: number; t: number } | n
 }
 
 /**
+ * Near post for a CPU goalie on a shot released outside the posts.
+ * The side is the release, then the puck, so a cross-crease flight does not flip him
+ * onto the far post as the puck crosses center. Slot shots stay on the crease intercept.
+ */
+function cpuShotNearPost(s: Skater): number | null {
+  if (s.kind !== "goalie" || s.id === world.userId) return null;
+  if (!goalieShotSave(s)) return null;
+  const wide = GOAL_W / 2;
+  const side =
+    Math.abs(shotReleaseZ) >= wide
+      ? Math.sign(shotReleaseZ)
+      : Math.abs(world.puck.z) >= wide
+        ? Math.sign(world.puck.z)
+        : 0;
+  if (side === 0) return null;
+  return side * (GOAL_W / 2);
+}
+
+/**
  * Skate target for a loose puck that meets the crease soon.
  * x is a small step inside the crease so the body is not planted on the goal line.
  * The goal-line clamp in integrateSkater still stops a step that would cross behind it.
+ * An angled shot does not use this. Chasing the goal-line crossing is the far post,
+ * and the mid pose that goes with it leaves him passive.
  */
 function goalieInterceptDrive(s: Skater): { x: number; z: number } | null {
   if (world.puck.owner !== null) return null;
+  if (cpuShotNearPost(s) !== null) return null;
   const hit = goalieLineIntercept(s);
   if (!hit || hit.t < GOALIE_INTERCEPT_DRIVE_MIN || hit.t > GOALIE_INTERCEPT_DRIVE_T) return null;
   if (Math.abs(hit.z) > CREASE_R) return null;
@@ -13043,7 +13111,7 @@ function thinkGoalie(s: Skater, dt: number): void {
     keepInBowl(s);
     return;
   }
-  if (s.dive > 0 && !goalieInterceptDrive(s)) {
+  if (s.dive > 0 && !goalieInterceptDrive(s) && cpuShotNearPost(s) === null) {
     const sp = Math.hypot(s.vx, s.vz);
     const dx = sp > 0.2 ? s.vx / sp : 0;
     const dz = sp > 0.2 ? s.vz / sp : 0;
@@ -13091,6 +13159,14 @@ function thinkGoalie(s: Skater, dt: number): void {
     pullGoalieLooseLine(s);
     collideSkater(s);
     keepInBowl(s);
+    return;
+  }
+
+  const nearPost = cpuShotNearPost(s);
+  if (nearPost !== null) {
+    s.dive = 0;
+    goalieDiveSave.delete(s.id);
+    slideGoalieToPost(s, nearPost, dt);
     return;
   }
 
@@ -13343,9 +13419,9 @@ function stripByGoalie(g: Skater, holder: Skater): void {
   noteRelease("poke", g);
   launchPuck(
     holder,
-    out * -(10 + Math.random() * 4) + (dx / d) * 2.2,
-    (dz / d) * 6 + (Math.random() - 0.5) * 5,
-    1.1 + Math.random() * 0.7,
+    out * -(10 + simRand() * 4) + (dx / d) * 2.2,
+    (dz / d) * 6 + (simRand() - 0.5) * 5,
+    1.1 + simRand() * 0.7,
   );
   holder.stun = 0.28;
   holder.struck = 0.16;
@@ -13394,7 +13470,7 @@ function allowWrapTuck(holder: Skater, g: Skater | undefined): boolean {
   if (!world.wrapBehind || !g) return false;
   const vacated = Math.sign(holder.z) !== 0 && Math.sign(holder.z) !== Math.sign(g.z);
   const over = Math.abs(g.z) > 0.38;
-  return vacated && over && Math.random() < 0.58;
+  return vacated && over && simRand() < 0.58;
 }
 
 type LooseWish = { wx: number; wz: number; mag: number; burst: boolean };
@@ -13729,7 +13805,7 @@ function defendUserCarrier(s: Skater, holder: Skater): void {
   s.yaw = Math.atan2(-dx, -dz);
   const idle = world.time - world.lastUserActT > 3;
   const hitP = (idle ? 0.36 : 0.11) * (s.kind === "defense" ? 1 : 0.4);
-  const hit = Math.random() < hitP;
+  const hit = simRand() < hitP;
   if (hit) {
     s.hit = 0.42;
     armCheckSwing(s);
@@ -13799,7 +13875,7 @@ function cpuDefend(s: Skater): void {
     const attack = attackDir(shooter.side);
     const dPuck = Math.hypot(s.x - puck.x, s.z - puck.z);
     const diveP = s.side === "away" ? 0.48 * cpuMul("def") : userIdle() ? 0.05 : 0.2;
-    if (shotBlockLane(s, puck.x, puck.z, puck.vx, attack) && Math.random() < diveP) {
+    if (shotBlockLane(s, puck.x, puck.z, puck.vx, attack) && simRand() < diveP) {
       s.dive = 1.5;
       s.poke = 0.52;
       const sp = Math.hypot(s.vx, s.vz);
@@ -13822,7 +13898,7 @@ function cpuDefend(s: Skater): void {
   if (d > 2.4 || ahead < -0.35) return;
   s.yaw = Math.atan2(-dx, -dz);
   const def = s.side === "away" ? cpuMul("def") : userIdle() ? 0.32 : 0.7;
-  const roll = Math.random();
+  const roll = simRand();
   if (roll < 0.026 * def) {
     s.poke = 0.36;
   } else if (
@@ -14559,7 +14635,7 @@ const GOALIE_HOLD_AHEAD = 1.05;
  * Opponent goalies are not affected.
  */
 function ownGoalieTakeUserPuck(user: Skater): void {
-  if (shootoutBlocksPuckPlay()) return;
+  if (shootoutBlocksPuckPlay() || goalieClaimBlocked()) return;
   if (periodEndLive() || world.faceoff || world.stoppage) return;
   if (user.kind === "goalie" || world.puck.owner !== user.id) return;
   const g = world.skaters.find((s) => s.kind === "goalie" && s.side === user.side);
@@ -14589,7 +14665,13 @@ const GOALIE_TEAM_CLAIM_S = 0.5;
  * Runs after stepPuck, so loose pickup, saves, and crease pokes have already fired.
  */
 function claimDefendingGoaliePuck(dt: number): void {
-  if (periodEndLive() || world.faceoff || world.stoppage || shootoutBlocksPuckPlay()) {
+  if (
+    periodEndLive() ||
+    world.faceoff ||
+    world.stoppage ||
+    shootoutBlocksPuckPlay() ||
+    goalieClaimBlocked()
+  ) {
     goalieTeamClaimT.clear();
     return;
   }
@@ -15455,7 +15537,7 @@ function deflectSaveWhiff(): boolean {
   if (!shotWasDeflected()) return false;
   if (deflectWhiffStamp !== world.lastShoot) {
     deflectWhiffStamp = world.lastShoot;
-    deflectWhiffYes = Math.random() < 0.28;
+    deflectWhiffYes = simRand() < 0.28;
   }
   return deflectWhiffYes;
 }
@@ -16537,7 +16619,7 @@ function farPlayFromStick(mx: number, my: number, hold: boolean): FarPlay {
 
 function cpuFarPlay(): FarPlay {
   // No high flip. A random loft was clearing the far crossbar.
-  const r = Math.random();
+  const r = simRand();
   if (r < 0.5) return { flip: false, bank: 0, high: false };
   if (r < 0.75) return { flip: false, bank: -1, high: false };
   return { flip: false, bank: 1, high: false };
@@ -16545,7 +16627,7 @@ function cpuFarPlay(): FarPlay {
 
 function farLuck(): FarLuck {
   // Length clear at the far net: 60% in, 30% wide, 10% post, 0% crossbar.
-  const r = Math.random();
+  const r = simRand();
   if (r < 0.6) return "in";
   if (r < 0.9) return "wide";
   return "post";
@@ -16553,16 +16635,16 @@ function farLuck(): FarLuck {
 
 /** Board bank only. More of them find the net. Never the post. */
 function farBankLuck(): FarLuck {
-  return Math.random() < 0.75 ? "in" : "wide";
+  return simRand() < 0.75 ? "in" : "wide";
 }
 
 function farAim(luck: FarLuck, bank: -1 | 0 | 1): { z: number; y: number | null } {
   const hw = GOAL_W / 2;
-  const post = bank !== 0 ? bank : Math.random() < 0.5 ? 1 : -1;
-  if (luck === "in") return { z: (Math.random() * 2 - 1) * (hw - 0.28), y: null };
+  const post = bank !== 0 ? bank : simRand() < 0.5 ? 1 : -1;
+  if (luck === "in") return { z: (simRand() * 2 - 1) * (hw - 0.28), y: null };
   if (luck === "post") return { z: post * hw, y: null };
   // Wide, and a stale bar/over roll: beside the post, on the ice. Never the crossbar.
-  return { z: post * (hw + 0.3 + Math.random() * 0.16), y: null };
+  return { z: post * (hw + 0.3 + simRand() * 0.16), y: null };
 }
 
 /** Longest fireFlip hang. The slow arrival speed used to ask for 3–4 s. */
@@ -16763,17 +16845,17 @@ function userHighFlipLaunch(
   const dzLo = edge + 0.55;
   const dzHi = Math.max(dzLo + 1, GOAL_LINE_X - 3.2);
   let depth =
-    Math.random() < 0.5
-      ? 0.95 + Math.random() * (nzHi - 0.95)
-      : dzLo + Math.random() * (dzHi - dzLo);
+    simRand() < 0.5
+      ? 0.95 + simRand() * (nzHi - 0.95)
+      : dzLo + simRand() * (dzHi - dzLo);
   depth = Math.max(depth, 0.9, from.x * attack + 2.2);
   const zoneCap = GOAL_LINE_X - 2.4;
   if (depth > zoneCap) depth = zoneCap;
   if (depth < 0.9) depth = 0.9;
   const landX = attack * depth;
   const post = GOAL_W / 2;
-  const wide = (Math.random() < 0.5 ? 1 : -1) as 1 | -1;
-  const landZ = wide * (post + 0.7 + Math.random() * 4.8);
+  const wide = (simRand() < 0.5 ? 1 : -1) as 1 | -1;
+  const landZ = wide * (post + 0.7 + simRand() * 4.8);
   const dx = landX - from.x;
   const dz = landZ - from.z;
   const dist = Math.hypot(dx, dz) || 1;
@@ -16781,7 +16863,7 @@ function userHighFlipLaunch(
   const uz = dz / dist;
   const netX = attack * GOAL_LINE_X;
   const toLine = ux * attack > 0.08 ? Math.max(0.5, (netX - landX) / ux) : Math.abs(netX - landX);
-  let t = 1.12 + Math.random() * 0.36;
+  let t = 1.12 + simRand() * 0.36;
   const need = puckDrag() * (toLine + 1.25);
   const ratio = need / (dist * puckDrag());
   if (ratio > 0) {
@@ -16850,11 +16932,11 @@ function separateBankZ(z: number, intoNet: boolean, bank: -1 | 1): number {
   if (intoNet) {
     // Just inside the pipe on the bank side. The middle of the net is the goalie's body.
     const inside = hw - gap;
-    return bank * (inside - Math.random() * 0.08);
+    return bank * (inside - simRand() * 0.08);
   }
   const minOut = hw + gap;
-  if (bank > 0) return z >= minOut ? z : minOut + Math.random() * 0.22;
-  return z <= -minOut ? z : -(minOut + Math.random() * 0.22);
+  if (bank > 0) return z >= minOut ? z : minOut + simRand() * 0.22;
+  return z <= -minOut ? z : -(minOut + simRand() * 0.22);
 }
 
 function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
@@ -16890,7 +16972,7 @@ function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
     vy = up;
     path = dist;
   };
-  const iceArrive = (): number => 5.8 + Math.random() * 1.5;
+  const iceArrive = (): number => 5.8 + simRand() * 1.5;
   const fireFlip = (front: number): void => {
     lob = true;
     const span = Math.abs(netX - from.x);
@@ -16905,7 +16987,7 @@ function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
   };
   const fireIce = (): void => {
     const dist = Math.hypot(netX - from.x, aim.z - from.z) || 1;
-    fireDirect(netX, aim.z, drag * dist + iceArrive(), 0.05 + Math.random() * 0.16);
+    fireDirect(netX, aim.z, drag * dist + iceArrive(), 0.05 + simRand() * 0.16);
   };
 
   if (play.bank === 0) {
@@ -16917,7 +16999,7 @@ function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
       path = Math.hypot(netX - from.x, from.z);
     } else if (homeStick || cpuLengthShot) {
       // Full-rink shot. Same lob as before: lands in front of the far goalie.
-      fireFlip(9 + Math.random() * 6);
+      fireFlip(9 + simRand() * 6);
     } else fireIce();
   } else {
     const bankSide: -1 | 1 = play.bank < 0 ? -1 : 1;
@@ -16976,8 +17058,8 @@ function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
     let played = launchBank(aim.z);
     if (played && bankClipsPost(bankCross())) {
       aim.z = intoNet
-        ? bankSide * (0.16 + Math.random() * 0.32)
-        : bankSide * (GOAL_W / 2 + POST_HIT_R + 0.55 + Math.random() * 0.2);
+        ? bankSide * (0.16 + simRand() * 0.32)
+        : bankSide * (GOAL_W / 2 + POST_HIT_R + 0.55 + simRand() * 0.2);
       played = launchBank(aim.z);
       if (played && bankClipsPost(bankCross())) {
         played = false;
@@ -16991,7 +17073,7 @@ function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
         keepRink = true;
         luck = "in";
         aim.z = farAim("in", 0).z;
-        fireFlip(9 + Math.random() * 6);
+        fireFlip(9 + simRand() * 6);
       } else fireIce();
     }
   }
@@ -17817,7 +17899,7 @@ function iceCornerExit(ride: NonNullable<typeof boardRide>): boolean {
   if (glideFor < ICE_GLIDE_EXIT_S) return false;
   if (!crossed && !behind) return false;
   const p = crossed ? ICE_EXIT_AFTER_CENTER : ICE_EXIT_AFTER_NET;
-  return Math.random() < p;
+  return simRand() < p;
 }
 
 function stepBoardGlide(dt: number): void {
@@ -18375,7 +18457,7 @@ function launchBelowLineShot(s: Skater, attack: number, power: number): number {
   const near = (Math.sign(from.z) || 1) as 1 | -1;
   const mouth = attack * GOAL_LINE_X;
   const hw = GOAL_W / 2;
-  const roll = Math.random();
+  const roll = simRand();
   let tx = mouth;
   let tz = near * hw;
   let absorb = false;
@@ -18383,7 +18465,7 @@ function launchBelowLineShot(s: Skater, attack: number, power: number): number {
   if (roll < 0.2) {
     absorb = true;
     const depth = Math.max(0.22, cageDepthAt(hw * 0.72, 0.15));
-    if (Math.random() < 0.65) {
+    if (simRand() < 0.65) {
       tx = mouth + attack * depth * 0.42;
       tz = near * (hw - 0.04);
     } else {
@@ -18406,7 +18488,7 @@ function launchBelowLineShot(s: Skater, attack: number, power: number): number {
     const n = Math.min(3, chance.skaters.length);
     const p = n <= 0 ? (chance.goalie ? 0.05 : 0) : n === 1 ? 0.2 : n === 2 ? 0.3 : 0.4;
     const id = n > 0 ? chance.skaters[0]!.id : chance.goalie ? chance.goalie.id : -1;
-    if (id >= 0 && Math.random() < p) {
+    if (id >= 0 && simRand() < p) {
       const body = world.skaters[id];
       if (body) {
         deflect = id;
@@ -18669,7 +18751,7 @@ function launchShotAtNet(
     const sharp = cpuReleaseSharp(from.x, from.z, attack);
     sprayAmt *= cpuAimErr(sharp) * (1 - 0.55 * sharp);
   }
-  const spray = ironKind || (drillAim && !cpuDrillErr) || shotIron ? 0 : (Math.random() - 0.5) * sprayAmt;
+  const spray = ironKind || (drillAim && !cpuDrillErr) || shotIron ? 0 : (simRand() - 0.5) * sprayAmt;
   const flight = Math.max(0.14, dist / Math.max(8, power));
   if (drillAim) {
     drillRecastAt = world.time + drillArriveTime(dist, power);
@@ -19104,18 +19186,18 @@ function pushOneTimerMiss(lines: number, err = 1): void {
   if (Math.abs(puck.vx) < 0.3 || Math.abs(along) < 0.35) return;
   const zAt = puck.z + (puck.vz / puck.vx) * along;
   if (lines >= 2) {
-    const side = Math.abs(zAt) > 0.15 ? Math.sign(zAt) : Math.random() < 0.5 ? -1 : 1;
+    const side = Math.abs(zAt) > 0.15 ? Math.sign(zAt) : simRand() < 0.5 ? -1 : 1;
     const want =
-      Math.random() < 0.9
-        ? side * (1.55 + Math.random() * 1.7)
-        : zAt + side * (0.4 + Math.random() * 0.35);
+      simRand() < 0.9
+        ? side * (1.55 + simRand() * 1.7)
+        : zAt + side * (0.4 + simRand() * 0.35);
     kickOneTimerZ((want - zAt) * err);
-    if (Math.random() < 0.6 * err) puck.vy += (3.6 + Math.random() * 4.2) * err;
+    if (simRand() < 0.6 * err) puck.vy += (3.6 + simRand() * 4.2) * err;
     return;
   }
   if (Math.abs(zAt) < 0.42)
-    kickOneTimerZ((Math.random() < 0.5 ? -1 : 1) * (0.04 + Math.random() * 0.1) * err);
-  else kickOneTimerZ(Math.sign(zAt) * (0.08 + Math.random() * 0.62) * err);
+    kickOneTimerZ((simRand() < 0.5 ? -1 : 1) * (0.04 + simRand() * 0.1) * err);
+  else kickOneTimerZ(Math.sign(zAt) * (0.08 + simRand() * 0.62) * err);
 }
 
 function fireOneTimer(t: Skater): void {
@@ -19605,11 +19687,11 @@ function cpuShelfPocket(s: Skater): { tZ: number; wantY: number; p: number } | n
   const side: 1 | -1 = pos === neg ? ((-Math.sign(s.z) || 1) as 1 | -1) : pos > neg ? 1 : -1;
   const onSide = cells.filter((c) => (Math.sign(c.z) || side) === side);
   const pool = onSide.length ? onSide : cells;
-  const pick = pool[Math.floor(Math.random() * pool.length)]!;
-  const tZ = Math.max(-hw + 0.12, Math.min(hw - 0.12, pick.z + (Math.random() - 0.5) * board.colW * 0.45));
+  const pick = pool[Math.floor(simRand() * pool.length)]!;
+  const tZ = Math.max(-hw + 0.12, Math.min(hw - 0.12, pick.z + (simRand() - 0.5) * board.colW * 0.45));
   const wantY = Math.max(
     PUCK_Y + 0.2,
-    Math.min(mouthTopY() - 0.03, pick.y + (Math.random() - 0.35) * board.rowH * 0.22),
+    Math.min(mouthTopY() - 0.03, pick.y + (simRand() - 0.35) * board.rowH * 0.22),
   );
   const p = shelf ? (board.rest.length === 0 ? 0.9 : 0.72) : 0.84;
   return { tZ, wantY, p };
@@ -19730,14 +19812,14 @@ function cpuFinishOnNet(s: Skater, oneTimer: boolean): void {
   let shelfShot = false;
   if (!probeAim) {
     const shelf = cpuShelfPocket(s);
-    if (shelf && Math.random() < shelf.p) {
+    if (shelf && simRand() < shelf.p) {
       tZ = shelf.tZ;
       wantY = shelf.wantY;
       shelfShot = true;
     }
   }
   const lines = oneTimer ? passLinesCrossed(world.lastPassX, s.x) : 0;
-  const roll = Math.random();
+  const roll = simRand();
   // Own half misses like a normal shot. Neutral zone keeps half of the extra miss.
   const otAim = oneTimer && oneTimerZone(s) !== "own";
   const missScale = oneTimer && oneTimerZone(s) === "nz" ? 0.5 : 1;
@@ -19750,9 +19832,9 @@ function cpuFinishOnNet(s: Skater, oneTimer: boolean): void {
     : wideAt + 0.03 + (distMouth > 12 ? 0.035 : 0);
   const side = Math.sign(tZ) || (g ? -Math.sign(g.z || 1) : 1);
   if (roll < wideAt) {
-    tZ = (side || 1) * (half + 0.05 + Math.random() * (lines >= 2 ? 0.55 : 0.22) * err);
+    tZ = (side || 1) * (half + 0.05 + simRand() * (lines >= 2 ? 0.55 : 0.22) * err);
   } else if (roll < overAt) {
-    wantY = mouthTopY() + 0.06 + Math.random() * (lines >= 2 ? 0.28 : 0.12);
+    wantY = mouthTopY() + 0.06 + simRand() * (lines >= 2 ? 0.28 : 0.12);
     if (sharp > 0.18 && !shelfShot) tZ = cpuInsideTarget(tZ, sharp, from.z, side);
   } else if (sharp > 0.18 && !shelfShot) {
     tZ = cpuInsideTarget(tZ, sharp, from.z, side);
@@ -19802,7 +19884,7 @@ function shootAtNet(s: Skater): void {
   const netX = attack * GOAL_LINE_X;
   const g = world.skaters.find((p) => p.kind === "goalie" && p.side !== s.side);
   const juice = s.side === "away" && whiffHot();
-  const openZ = g ? -Math.sign(g.z || 1) * (juice ? 0.78 : 0.55) : (Math.random() - 0.5) * 1.35;
+  const openZ = g ? -Math.sign(g.z || 1) * (juice ? 0.78 : 0.55) : (simRand() - 0.5) * 1.35;
   const dx = netX - s.x;
   const dz = openZ - s.z;
   const dist = Math.hypot(dx, dz) || 1;
@@ -19910,7 +19992,7 @@ function cpuWantsSaucer(s: Skater, mate: Skater): boolean {
   if (pressure < 3.1) p += 0.16;
   if (Math.abs(mate.z - s.z) > 6.5 && dist > 7) p += 0.16;
   if (nearestFoe(mate).d < 2.6) p += 0.12;
-  return Math.random() < Math.min(0.8, p);
+  return simRand() < Math.min(0.8, p);
 }
 
 function aiPass(s: Skater, mate: Skater): boolean {
@@ -20584,7 +20666,7 @@ function diveOtRoll(id: number): number {
   }
   let roll = diveOtRolls.get(id);
   if (roll === undefined) {
-    roll = Math.random();
+    roll = simRand();
     diveOtRolls.set(id, roll);
   }
   return roll;
@@ -20700,8 +20782,8 @@ function applyDivePokeVictim(s: Skater, hitter: Skater, hit: DivePokeOutcome): v
   s.stun = hit.stun;
   s.struck = hit.struck;
   if (repeat) return;
-  if (Math.random() < hit.fallP) {
-    s.tumble = Math.random() < 0.5 ? 1 : -1;
+  if (simRand() < hit.fallP) {
+    s.tumble = simRand() < 0.5 ? 1 : -1;
     s.tumbleSpin = 0;
   } else {
     s.tumble = 0;
@@ -20788,9 +20870,9 @@ function pokeCheck(user: Skater): void {
         noteRelease("poke", user);
         launchPuck(
           holder,
-          towardCenter * (9.5 + Math.random() * 4) + fx * 1.6 + lx * side * 3.2,
-          fz * 2.4 + lz * side * 6.5 + (Math.random() - 0.5) * 4,
-          0.32 + Math.random() * 0.28,
+          towardCenter * (9.5 + simRand() * 4) + fx * 1.6 + lx * side * 3.2,
+          fz * 2.4 + lz * side * 6.5 + (simRand() - 0.5) * 4,
+          0.32 + simRand() * 0.28,
         );
         holder.stun = 0.26;
         holder.struck = 0.2;
@@ -20866,8 +20948,8 @@ function pokeCheck(user: Skater): void {
       } else {
         holder.stun = 0.4;
         holder.struck = 0.4;
-        if (Math.random() < 0.15) {
-          holder.tumble = Math.random() < 0.5 ? 1 : -1;
+        if (simRand() < 0.15) {
+          holder.tumble = simRand() < 0.5 ? 1 : -1;
           holder.tumbleSpin = 0;
         } else {
           holder.tumble = 0;
@@ -21220,17 +21302,17 @@ function tickDeke(user: Skater, _dt: number): void {
 
 function spillCheckedPuck(s: Skater, hitter?: Skater): void {
   const { fx, fz } = heading(s.yaw);
-  let vx = fx * 3.2 + s.vx * 0.35 + (Math.random() - 0.5) * 6.5;
-  let vz = fz * 3.2 + s.vz * 0.35 + (Math.random() - 0.5) * 6.5;
-  let vy = 0.85 + Math.random() * 0.7;
+  let vx = fx * 3.2 + s.vx * 0.35 + (simRand() - 0.5) * 6.5;
+  let vz = fz * 3.2 + s.vz * 0.35 + (simRand() - 0.5) * 6.5;
+  let vy = 0.85 + simRand() * 0.7;
   if (hitter) {
     const { fx: hx, fz: hz } = heading(hitter.yaw);
     const lx = -hz;
     const lz = hx;
     const side = Math.sign((s.x - hitter.x) * lx + (s.z - hitter.z) * lz) || (s.z >= 0 ? 1 : -1);
-    vx = hx * 4.6 + lx * side * (8.6 + Math.random() * 3.4) + s.vx * 0.12;
-    vz = hz * 4.6 + lz * side * (8.6 + Math.random() * 3.4) + s.vz * 0.12;
-    vy = 1.18 + Math.random() * 0.72;
+    vx = hx * 4.6 + lx * side * (8.6 + simRand() * 3.4) + s.vx * 0.12;
+    vz = hz * 4.6 + lz * side * (8.6 + simRand() * 3.4) + s.vz * 0.12;
+    vy = 1.18 + simRand() * 0.72;
     noteRelease("check", hitter);
   }
   launchPuck(s, vx, vz, vy);
@@ -21777,7 +21859,7 @@ function solidRunInto(
 
 function takeChainDown(key: Skater | Referee): boolean {
   if (userCheckSpared.has(key)) return false;
-  if (userCheckDowns >= 2 && Math.random() >= 0.1) {
+  if (userCheckDowns >= 2 && simRand() >= 0.1) {
     userCheckSpared.add(key);
     return false;
   }
@@ -21824,9 +21906,9 @@ function layDownSkater(
     s.coverPose = 0;
     s.gloveFlash = 0;
     if (!rewound) {
-      if (Math.random() < tumbleP) {
+      if (simRand() < tumbleP) {
         s.struck = TUMBLE_STRIKE;
-        s.tumble = (Math.random() < 0.5 ? 1 : -1) * (0.85 + Math.random() * 0.45);
+        s.tumble = (simRand() < 0.5 ? 1 : -1) * (0.85 + simRand() * 0.45);
         s.tumbleSpin = 0;
       } else {
         s.struck = GOALIE_ABSORB_STRIKE;
@@ -21837,10 +21919,10 @@ function layDownSkater(
   } else if (rewound) {
     s.vx = fx * 12 + ivx * 0.45;
     s.vz = fz * 12 + ivz * 0.45;
-  } else if (Math.random() < tumbleP) {
+  } else if (simRand() < tumbleP) {
     s.stun = 1.4;
     s.struck = 1.65;
-    s.tumble = Math.random() < 0.5 ? 1 : -1;
+    s.tumble = simRand() < 0.5 ? 1 : -1;
     s.tumbleSpin = 0;
     s.vx = fx * 12 + ivx * 0.45;
     s.vz = fz * 12 + ivz * 0.45;
@@ -21965,7 +22047,7 @@ function advanceCheckedRef(r: Referee, dt: number): void {
   if (absorbing && r.tumble === 0 && r.struck <= 0.2) {
     refOnAbsorb.delete(r);
     r.struck = TUMBLE_STRIKE;
-    r.tumble = (Math.random() < 0.5 ? 1 : -1) * (0.85 + Math.random() * 0.45);
+    r.tumble = (simRand() < 0.5 ? 1 : -1) * (0.85 + simRand() * 0.45);
     r.tumbleSpin = 0;
     return;
   }
@@ -22369,8 +22451,8 @@ function stepLineBrawl(dt: number, act: Actions): void {
       home.stun = 0;
       home.celebrate = 0;
       home.hit = 0;
-      if (p.home !== b.focus && p.homeSwing <= 0.02 && Math.random() < dt * 1.7) {
-        p.homeKind = Math.random() < 0.55 ? 0 : 1;
+      if (p.home !== b.focus && p.homeSwing <= 0.02 && simRand() < dt * 1.7) {
+        p.homeKind = simRand() < 0.55 ? 0 : 1;
         p.homeSwing = 1;
       }
     }
@@ -22384,8 +22466,8 @@ function stepLineBrawl(dt: number, act: Actions): void {
       away.tumble = 0;
       away.stun = 0;
       away.celebrate = 0;
-      if (p.awaySwing <= 0.02 && Math.random() < dt * 1.7) {
-        p.awayKind = Math.random() < 0.55 ? 0 : 1;
+      if (p.awaySwing <= 0.02 && simRand() < dt * 1.7) {
+        p.awayKind = simRand() < 0.55 ? 0 : 1;
         p.awaySwing = 1;
       }
     }
@@ -22728,9 +22810,9 @@ function pingGoalBank(puck: Puck, side: 1 | -1, hit: number, next: number | unde
     }
     writeRebound(
       puck,
-      side * (4.2 + Math.random() * 2.4),
-      0.55 + Math.random() * 1.4,
-      open * (next === 0 ? 6.4 : 3.6 + Math.random() * 2.8),
+      side * (4.2 + simRand() * 2.4),
+      0.55 + simRand() * 1.4,
+      open * (next === 0 ? 6.4 : 3.6 + simRand() * 2.8),
       cap,
     );
     puck.y = Math.max(0.16, puck.y);
@@ -22821,7 +22903,7 @@ function beginGoalBank(side: 1 | -1): boolean {
   const nearBar = puck.y > GOAL_H - 0.16;
   const g = defendingGoalie(side);
   const nearG = !!g && Math.hypot(puck.x - g.x, puck.z - g.z) < 1.65 && puck.y < 1.15;
-  const r = Math.random();
+  const r = simRand();
   let hits: number[];
   const highPost = puck.y > GOAL_H * 0.55;
   if (cornerSnipeLive()) {
@@ -22932,18 +23014,21 @@ function alreadyInCageOrBehind(x: number, z: number, y: number): boolean {
 
 function crossedGoalMouth(prevX: number, prevZ: number, prevY: number, puck: Puck): 1 | -1 | 0 {
   for (const side of [1, -1] as const) {
-    if (inCageVolume(prevX, prevZ, prevY, side)) continue;
+    // Beside or behind the cage is not a mouth crossing. A center already
+    // barely over the line is not skipped: the whole puck still has to finish crossing.
     if (behindTheCage(prevX, prevZ, prevY, side)) continue;
     const mouth = side * GOAL_LINE_X;
-    const before = side > 0 ? prevX < mouth : prevX > mouth;
-    const nowPast = side > 0 ? puck.x >= mouth : puck.x <= mouth;
+    // Trailing edge past the goal line. The center is one puck radius inside, so the full diameter has cleared the plane.
+    const line = mouth + side * PUCK_R;
+    const before = side > 0 ? prevX < line : prevX > line;
+    const nowPast = side > 0 ? puck.x > line : puck.x < line;
     if (!(before && nowPast)) continue;
     const span = puck.x - prevX;
-    const t = Math.abs(span) < 1e-6 ? 1 : (mouth - prevX) / span;
+    const t = Math.abs(span) < 1e-6 ? 1 : (line - prevX) / span;
     const zAt = prevZ + (puck.z - prevZ) * t;
     const yAt = prevY + (puck.y - prevY) * t;
-    const throughMouth = yAt <= GOAL_H - 0.02 && Math.abs(zAt) <= GOAL_W / 2 - 0.02;
-    if (!throughMouth) continue;
+    // Inside the posts by more than the puck radius, and below the crossbar.
+    if (!(yAt < GOAL_H && Math.abs(zAt) < GOAL_W / 2 - PUCK_R)) continue;
     return side;
   }
   return 0;
@@ -23501,8 +23586,8 @@ function settleFarPostBar(puck: Puck, side: 1 | -1, zHit: number, cap: number): 
   puck.x = mouth + side * 0.02;
   puck.y = GOAL_H - 0.01;
   puck.z = Math.max(-hw + 0.05, Math.min(hw - 0.05, zHit - Math.sign(zHit || 1) * 0.06));
-  if (Math.random() < 0.55) {
-    lodgeMesh(puck, side, Math.random() < 0.5 ? "shelf" : "near", cap);
+  if (simRand() < 0.55) {
+    lodgeMesh(puck, side, simRand() < 0.5 ? "shelf" : "near", cap);
     return;
   }
   dampTopCorner(puck, side, zHit, cap);
@@ -23512,9 +23597,9 @@ function rollIronFate(kind: "post" | "bar", zHit: number, yHit: number): IronFat
   const very = shotSharp >= 0.72 || shotBelowLine;
   if (kind === "post" && yHit <= GOAL_H * (2 / 3)) {
     if (ironPostSide(zHit) === "near" && nearPostOnlyOut()) return "out";
-    if (ironPostSide(zHit) === "far" && very) return Math.random() < 0.5 ? "in" : "out";
+    if (ironPostSide(zHit) === "far" && very) return simRand() < 0.5 ? "in" : "out";
   }
-  const r = Math.random();
+  const r = simRand();
   if (kind === "bar") {
     if (r < 0.2) return "goalie";
     if (r < 0.48) return "in";
@@ -23554,7 +23639,7 @@ function applyShotIron(
     settleFarPostBar(puck, side, zHit, cap);
     return;
   }
-  const fate = deflectIronIn(ironWasWatched(side, kind, zHit), rollIronFate(kind, zHit, yHit), Math.random());
+  const fate = deflectIronIn(ironWasWatched(side, kind, zHit), rollIronFate(kind, zHit, yHit), simRand());
   if (useGame.getState().clockMode === "drill") {
     ironResolved = fate === "back" || fate === "out" ? fate : "in";
     noteDrillPipe();
@@ -24574,7 +24659,10 @@ function startStoppage(kind: "goal" | "cover" | "offside" | "crowd" | "frozen", 
   boardBank = null;
   const holderId = world.puck.owner;
   const scorerId = world.puck.owner ?? world.lastShooter;
-  if (kind === "goal") recordReplay(true);
+  if (kind === "goal") {
+    goalScoredClaimLock = true;
+    recordReplay(true);
+  }
   world.stoppage = true;
   world.stoppageT = 0;
   world.whistle = kind;
@@ -25096,7 +25184,7 @@ function takeGoalieDeflectIn(g: Skater): boolean {
   if (world.shootout?.phase === "live") return false;
   if (goalieDeflectInAt !== world.lastShoot) {
     goalieDeflectInAt = world.lastShoot;
-    goalieDeflectInYes = Math.random() < goalieDeflectInChance();
+    goalieDeflectInYes = simRand() < goalieDeflectInChance();
   }
   return goalieDeflectInYes;
 }
@@ -25151,15 +25239,15 @@ function applyGoalieSave(
     steerGoalieDeflectIn(g, puck);
     g.coverPose = Math.max(g.coverPose, 0.32);
     g.stun = Math.max(g.stun, 0.16);
-  } else if (Math.random() < reboundChance) {
+  } else if (simRand() < reboundChance) {
     noteDeflect("rebound", g);
     const out = attackDir(g.side);
-    const slot = g.z === 0 ? (Math.random() < 0.5 ? 1 : -1) : -Math.sign(g.z);
+    const slot = g.z === 0 ? (simRand() < 0.5 ? 1 : -1) : -Math.sign(g.z);
     const oneT = world.lastShotOneTimer && otZone === "oz";
     const juicy =
       oneT ||
       world.reboundN >= 1 ||
-      (g.side === "away" ? Math.random() < 0.72 : Math.random() < 0.38);
+      (g.side === "away" ? simRand() < 0.72 : simRand() < 0.38);
     puck.owner = null;
     world.coverT = 0;
     world.reboundN += 1;
@@ -25167,7 +25255,7 @@ function applyGoalieSave(
     world.lastShotCornerSide = 0;
     if (stickLow) {
       const end = (defendDir(g.side) >= 0 ? 1 : -1) as 1 | -1;
-      const plan = planLowStickRebound(end, puck.x, puck.y, puck.z, Math.random(), Math.random());
+      const plan = planLowStickRebound(end, puck.x, puck.y, puck.z, simRand(), simRand());
       world.reboundSoft = false;
       g.coverPose = Math.max(g.coverPose, 0.32);
       g.stun = Math.max(g.stun, 0.18);
@@ -25180,7 +25268,7 @@ function applyGoalieSave(
         stickBackUntil = world.time + 0.75;
       }
     } else if (blocker) {
-      const plan = planBlockerRebound(g, puck.x, puck.y, puck.z, Math.random());
+      const plan = planBlockerRebound(g, puck.x, puck.y, puck.z, simRand());
       world.reboundSoft = false;
       g.coverPose = Math.max(g.coverPose, plan.controlled ? 0.28 : 0.5);
       g.stun = Math.max(g.stun, plan.controlled ? 0.12 : 0.26);
@@ -25189,7 +25277,7 @@ function applyGoalieSave(
       puck.vy = plan.vy;
       puck.vz = plan.vz;
     } else {
-    const roll = Math.random();
+    const roll = simRand();
     let kind: "muffled" | "long" | "juicy" = "juicy";
     if (juicy && (oneT || world.reboundN >= 2))
       kind = roll < 0.2 ? "muffled" : roll < 0.52 ? "long" : "juicy";
@@ -25201,15 +25289,15 @@ function applyGoalieSave(
     g.lPad = Math.max(g.lPad, kind === "muffled" ? 0.62 : 0.48);
     g.rPad = Math.max(g.rPad, kind === "muffled" ? 0.62 : 0.48);
     if (kind === "muffled") {
-      puck.y = PUCK_Y + 0.02 + Math.random() * 0.06;
-      puck.vy = 0.08 + Math.random() * 0.28;
-      puck.vx = out * (0.28 + Math.random() * 0.7);
-      puck.vz = (Math.random() - 0.5) * 0.7;
+      puck.y = PUCK_Y + 0.02 + simRand() * 0.06;
+      puck.vy = 0.08 + simRand() * 0.28;
+      puck.vx = out * (0.28 + simRand() * 0.7);
+      puck.vz = (simRand() - 0.5) * 0.7;
     } else if (kind === "long") {
-      puck.y = Math.max(puck.y, 0.22 + Math.random() * 0.28);
-      puck.vy = 0.9 + Math.random() * 1.3;
-      puck.vx = out * (5.6 + Math.random() * 4.6);
-      puck.vz = slot * (1.1 + Math.random() * 2.8);
+      puck.y = Math.max(puck.y, 0.22 + simRand() * 0.28);
+      puck.vy = 0.9 + simRand() * 1.3;
+      puck.vx = out * (5.6 + simRand() * 4.6);
+      puck.vz = slot * (1.1 + simRand() * 2.8);
     } else {
       const shooter = world.lastShooter !== null ? world.skaters[world.lastShooter] : undefined;
       const far = world.lastShotOneTimer && otZone === "oz" && world.lastShotDist > 12.2;
@@ -25232,22 +25320,22 @@ function applyGoalieSave(
         const dx = mate.x - puck.x;
         const dz = mate.z - puck.z;
         const d = Math.hypot(dx, dz) || 1;
-        puck.vy = 2.4 + Math.random() * 2.6;
-        puck.vx = (dx / d) * (4.4 + Math.random() * 2.2) + out * 0.8;
-        puck.vz = (dz / d) * (4.4 + Math.random() * 2.2);
+        puck.vy = 2.4 + simRand() * 2.6;
+        puck.vx = (dx / d) * (4.4 + simRand() * 2.2) + out * 0.8;
+        puck.vz = (dz / d) * (4.4 + simRand() * 2.2);
       } else if (feed) {
-        puck.vy = 2.8 + Math.random() * 2.8;
-        puck.vx = out * (2.2 + Math.random() * 3.4);
-        puck.vz = slot * (0.8 + Math.random() * 2.6);
+        puck.vy = 2.8 + simRand() * 2.8;
+        puck.vx = out * (2.2 + simRand() * 3.4);
+        puck.vz = slot * (0.8 + simRand() * 2.6);
       } else {
-        puck.vy = 3.4 + Math.random() * 3.2;
-        puck.vx = out * (0.8 + Math.random() * 2.4);
-        puck.vz = slot * (0.6 + Math.random() * 2.2) + (Math.random() - 0.5) * 1.8;
+        puck.vy = 3.4 + simRand() * 3.2;
+        puck.vx = out * (0.8 + simRand() * 2.4);
+        puck.vz = slot * (0.6 + simRand() * 2.2) + (simRand() - 0.5) * 1.8;
       }
     }
     }
   } else {
-    if (shootoutBlocksPuckPlay()) return;
+    if (shootoutBlocksPuckPlay() || goalieClaimBlocked()) return;
     world.reboundN = 0;
     world.reboundSoft = false;
     noteControl(g, "play");
@@ -25458,7 +25546,7 @@ function cpuSaveMiss(g: Skater, y: number, z: number): boolean {
     if (whiffHot() && shooter?.side === "away") miss += 0.36;
     if (Math.abs(z - g.z) > 0.45) miss += 0.08;
     if (y > 0.88) miss += 0.07;
-    return Math.random() < miss;
+    return simRand() < miss;
   }
   const body = Math.abs(z - g.z) < 0.4 && y < 0.75;
   if (body && n < 1) return false;
@@ -25494,7 +25582,7 @@ function cpuSaveMiss(g: Skater, y: number, z: number): boolean {
   // After the body and skill scales, so a screen is still a small extra miss.
   if (shotLaneScreen()) miss += 0.08;
   if (miss > 0.7) miss = 0.7;
-  return Math.random() < miss;
+  return simRand() < miss;
 }
 
 function tryGoalieSweep(puck: Puck, prevX: number, prevZ: number, prevY: number): boolean {
@@ -25560,15 +25648,15 @@ function tryDefendPost(puck: Puck, side: 1 | -1, zPost: number, yHit: number): b
   const oddMan = world.lastShotOneTimer && rush.defenders === 0 && rush.attackers >= 2;
   const farOt = world.lastShotOneTimer && world.lastShotDist > 12.2;
   const clutterOt = !!(world.lastShotOneTimer && shooter && defendersInLane(shooter) > 0);
-  if (oddMan && otZone === "oz" && g.side === "away" && Math.random() < 0.92) return false;
-  if (oddMan && otZone === "nz" && g.side === "away" && Math.random() < 0.2) return false;
+  if (oddMan && otZone === "oz" && g.side === "away" && simRand() < 0.92) return false;
+  if (oddMan && otZone === "nz" && g.side === "away" && simRand() < 0.2) return false;
   if (
     g.side === "home" &&
     shooter?.side === "away" &&
     world.reboundN >= 1 &&
     rush.defenders === 0
   ) {
-    if (Math.random() < (world.reboundN >= 2 ? 0.58 : 0.3)) return false;
+    if (simRand() < (world.reboundN >= 2 ? 0.58 : 0.3)) return false;
   }
   if (
     world.lastShotOneTimer &&
@@ -25577,13 +25665,13 @@ function tryDefendPost(puck: Puck, side: 1 | -1, zPost: number, yHit: number): b
     !clutterOt &&
     world.lastOneTimerDanger > 0.48 &&
     Math.abs(zPost - g.z) > 0.38 &&
-    Math.random() < world.lastOneTimerDanger * 0.32
+    simRand() < world.lastOneTimerDanger * 0.32
   ) {
     return false;
   }
-  if (shotLaneScreen() && Math.random() < 0.12) return false;
-  if (shotWasDeflected() && Math.random() < 0.18) return false;
-  if (g.side === "home" && whiffHot() && shooter?.side === "away" && Math.random() < 0.4)
+  if (shotLaneScreen() && simRand() < 0.12) return false;
+  if (shotWasDeflected() && simRand() < 0.18) return false;
+  if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4)
     return false;
   if (cpuSaveMiss(g, yHit, zPost)) return false;
   const mouth = side * GOAL_LINE_X;
@@ -25592,7 +25680,7 @@ function tryDefendPost(puck: Puck, side: 1 | -1, zPost: number, yHit: number): b
     g,
     puck,
     g.side === "home" ? 0.22 : 0.9,
-    mouth - side * (0.55 + Math.random() * 0.4),
+    mouth - side * (0.55 + simRand() * 0.4),
     onGloveSave(g, yHit, zPost),
   );
   return true;
@@ -25616,15 +25704,15 @@ function tryDefendBar(puck: Puck, side: 1 | -1, zBar: number): boolean {
   const oddMan = world.lastShotOneTimer && rush.defenders === 0 && rush.attackers >= 2;
   const farOt = world.lastShotOneTimer && world.lastShotDist > 12.2;
   const clutterOt = !!(world.lastShotOneTimer && shooter && defendersInLane(shooter) > 0);
-  if (oddMan && otZone === "oz" && g.side === "away" && Math.random() < 0.92) return false;
-  if (oddMan && otZone === "nz" && g.side === "away" && Math.random() < 0.2) return false;
+  if (oddMan && otZone === "oz" && g.side === "away" && simRand() < 0.92) return false;
+  if (oddMan && otZone === "nz" && g.side === "away" && simRand() < 0.2) return false;
   if (
     g.side === "home" &&
     shooter?.side === "away" &&
     world.reboundN >= 1 &&
     rush.defenders === 0
   ) {
-    if (Math.random() < (world.reboundN >= 2 ? 0.58 : 0.3)) return false;
+    if (simRand() < (world.reboundN >= 2 ? 0.58 : 0.3)) return false;
   }
   if (
     world.lastShotOneTimer &&
@@ -25633,13 +25721,13 @@ function tryDefendBar(puck: Puck, side: 1 | -1, zBar: number): boolean {
     !clutterOt &&
     world.lastOneTimerDanger > 0.48 &&
     Math.abs(zBar - g.z) > 0.38 &&
-    Math.random() < world.lastOneTimerDanger * 0.32
+    simRand() < world.lastOneTimerDanger * 0.32
   ) {
     return false;
   }
-  if (shotLaneScreen() && Math.random() < 0.12) return false;
-  if (shotWasDeflected() && Math.random() < 0.18) return false;
-  if (g.side === "home" && whiffHot() && shooter?.side === "away" && Math.random() < 0.4)
+  if (shotLaneScreen() && simRand() < 0.12) return false;
+  if (shotWasDeflected() && simRand() < 0.18) return false;
+  if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4)
     return false;
   if (cpuSaveMiss(g, yHit, zBar)) return false;
   const mouth = side * GOAL_LINE_X;
@@ -25648,7 +25736,7 @@ function tryDefendBar(puck: Puck, side: 1 | -1, zBar: number): boolean {
     g,
     puck,
     g.side === "home" ? 0.22 : 0.9,
-    mouth - side * (0.55 + Math.random() * 0.4),
+    mouth - side * (0.55 + simRand() * 0.4),
     onGloveSave(g, yHit, zBar),
   );
   return true;
@@ -25681,15 +25769,15 @@ function lineSaveWhiff(g: Skater, yAt: number, zAt: number): boolean {
   const oddMan = world.lastShotOneTimer && rush.defenders === 0 && rush.attackers >= 2;
   const farOt = world.lastShotOneTimer && world.lastShotDist > 12.2;
   const clutterOt = !!(world.lastShotOneTimer && shooter && defendersInLane(shooter) > 0);
-  if (oddMan && otZone === "oz" && g.side === "away" && Math.random() < 0.92) return true;
-  if (oddMan && otZone === "nz" && g.side === "away" && Math.random() < 0.2) return true;
+  if (oddMan && otZone === "oz" && g.side === "away" && simRand() < 0.92) return true;
+  if (oddMan && otZone === "nz" && g.side === "away" && simRand() < 0.2) return true;
   if (
     g.side === "home" &&
     shooter?.side === "away" &&
     world.reboundN >= 1 &&
     rush.defenders === 0
   ) {
-    if (Math.random() < (world.reboundN >= 2 ? 0.58 : 0.3)) return true;
+    if (simRand() < (world.reboundN >= 2 ? 0.58 : 0.3)) return true;
   }
   if (
     world.lastShotOneTimer &&
@@ -25698,13 +25786,13 @@ function lineSaveWhiff(g: Skater, yAt: number, zAt: number): boolean {
     !clutterOt &&
     world.lastOneTimerDanger > 0.48 &&
     Math.abs(zAt - g.z) > 0.38 &&
-    Math.random() < world.lastOneTimerDanger * 0.32
+    simRand() < world.lastOneTimerDanger * 0.32
   ) {
     return true;
   }
-  if (shotLaneScreen() && Math.random() < 0.12) return true;
-  if (shotWasDeflected() && Math.random() < 0.18) return true;
-  if (g.side === "home" && whiffHot() && shooter?.side === "away" && Math.random() < 0.4) return true;
+  if (shotLaneScreen() && simRand() < 0.12) return true;
+  if (shotWasDeflected() && simRand() < 0.18) return true;
+  if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4) return true;
   if (cpuSaveMiss(g, yAt, zAt)) return true;
   return false;
 }
@@ -25771,7 +25859,7 @@ function trySave(puck: Puck, prevX: number, prevZ: number, prevY: number): boole
       g,
       puck,
       lineSaveRebound(g),
-      mouth - side * (0.55 + Math.random() * 0.4),
+      mouth - side * (0.55 + simRand() * 0.4),
       touch.gloveHit,
       touch.onStick,
       touch.onBlocker,
@@ -25806,7 +25894,7 @@ function maybeRedirect(puck: Puck): void {
     if (pathMeetsMouth(puck.x, puck.y, puck.z, puck.vx, puck.vy, puck.vz)) noteShotOnGoal();
     markShotDeflected();
     const g = world.skaters.find((p) => p.kind === "goalie" && p.side !== shooter.side);
-    const open = g ? -Math.sign(g.z || puck.z || 1) : Math.sign(Math.random() - 0.5);
+    const open = g ? -Math.sign(g.z || puck.z || 1) : Math.sign(simRand() - 0.5);
     const spd = Math.hypot(puck.vx, puck.vz);
     const nd = Math.hypot(netX - puck.x, open * 0.7 - puck.z) || 1;
     puck.vx = ((netX - puck.x) / nd) * spd * 0.92;
@@ -26274,7 +26362,7 @@ function cpuOneTimerAttempt(s: Skater): boolean {
   let p = hot ? 0.74 : distMouth < 20 ? 0.48 : 0.3;
   if (lines >= 2) p = hot ? 0.05 : 0.02;
   else if (lines >= 1) p = hot ? 0.15 : distMouth < 20 ? 0.08 : 0.04;
-  cpuOtYes = Math.random() < p;
+  cpuOtYes = simRand() < p;
   return cpuOtYes;
 }
 
@@ -27514,6 +27602,7 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
   if (best >= 0) {
     const s = world.skaters[best]!;
     if (s.kind === "goalie" && s.id !== world.userId) {
+      if (goalieClaimBlocked()) return;
       if (boardPassRemainsInAttackingZone()) return;
       if (!goalieDefendZone(s.side, puck.x)) return;
       if (Math.hypot(s.x - puck.x, s.z - puck.z) > 1.45) return;
@@ -27547,6 +27636,7 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
     if (mateLooseWin) snapCap = Math.max(snapCap, 1.45);
     const bladeD = Math.hypot(blade.x - puck.x, blade.z - puck.z);
     if (s.kind === "goalie") {
+      if (goalieClaimBlocked()) return;
       if (goalieBankLive && world.goalieShot === "score") return;
       const bodyD = Math.hypot(s.x - puck.x, s.z - puck.z);
       const d = feetWin || stickWin || userLooseWin ? Math.min(bladeD, bodyD) : bladeD;
@@ -28214,7 +28304,7 @@ function blockUprightShot(
 function tipTowardNet(puck: Puck, attack: number): void {
   const vx0 = puck.vx;
   const vz0 = puck.vz;
-  const roll = Math.random();
+  const roll = simRand();
   const ang = (roll * 2 - 1) * 0.1;
   const keep = 0.84;
   const c = Math.cos(ang);
@@ -28737,7 +28827,7 @@ function stepPuck(dt: number): void {
           g,
           puck,
           lineSaveRebound(g),
-          mouth - scored * (0.55 + Math.random() * 0.4),
+          mouth - scored * (0.55 + simRand() * 0.4),
           touch.gloveHit,
           touch.onStick,
           touch.onBlocker,
@@ -29279,7 +29369,7 @@ function stepFaceoff(dt: number, act: Actions, user: Skater): void {
   }
 
   if ((act.aEdge || act.aDown || act.aTap) && home && away) {
-    if (Math.random() < 0.18) winFaceoff(away);
+    if (simRand() < 0.18) winFaceoff(away);
     else winFaceoff(user, { mx: world.faceoffAimX, my: world.faceoffAimY });
     world.faceoffA = true;
     return;
@@ -29288,15 +29378,15 @@ function stepFaceoff(dt: number, act: Actions, user: Skater): void {
     away.stun = 0.9;
     away.struck = 0.7;
     away.vx = 2.4;
-    away.vz = (Math.random() - 0.5) * 3;
+    away.vz = (simRand() - 0.5) * 3;
     world.faceoff = false;
     world.faceoffPhase = "live";
     markPuckDrop();
     world.puck.owner = null;
     world.puck.x = world.faceX + 0.15;
-    world.puck.z = world.faceZ + (Math.random() - 0.5) * 0.8;
-    world.puck.vx = -1.4 + Math.random() * 0.6;
-    world.puck.vz = (Math.random() - 0.5) * 6;
+    world.puck.z = world.faceZ + (simRand() - 0.5) * 0.8;
+    world.puck.vx = -1.4 + simRand() * 0.6;
+    world.puck.vz = (simRand() - 0.5) * 6;
     world.puck.y = PUCK_Y;
     world.puckOz = puckOzSide(world.puck);
     poseEveryRef("idle");
@@ -29312,8 +29402,8 @@ function stepFaceoff(dt: number, act: Actions, user: Skater): void {
       away.struck = 0.25;
     }
     user.stun = 0.2;
-    const ang = Math.random() * Math.PI * 2;
-    const spd = 5.5 + Math.random() * 4;
+    const ang = simRand() * Math.PI * 2;
+    const spd = 5.5 + simRand() * 4;
     world.puck.owner = null;
     world.puck.x = world.faceX;
     world.puck.z = world.faceZ;
@@ -29492,6 +29582,15 @@ type ReplaySnap = {
    * Absent when the rig has not published since the snap was stored.
    */
   cam?: ReplayCamSample;
+  /**
+   * Controls that produced this frame. Playback does not apply them.
+   * Absent only when the snap was stored before this step's readActions.
+   */
+  actions?: Actions;
+  /** Stick basis for this frame. Forward is camFx/camFz. Right is camRx/camRz. */
+  camBasis: ReplayCamBasis;
+  /** Session seed that drove simRand for this frame. */
+  seed: number;
 };
 
 type ReplayBounceEvent = { time: number; wall: string; x: number; z: number };
@@ -29510,6 +29609,14 @@ export type ReplayCamFollow =
   | { kind: "puck" }
   | { kind: "skater"; index: number }
   | { kind: "point"; x: number; y: number; z: number };
+
+/** Camera axes that turned stick input into world motion for one frame. */
+export type ReplayCamBasis = {
+  camFx: number;
+  camFz: number;
+  camRx: number;
+  camRz: number;
+};
 
 /**
  * One reading of the camera that was already on screen.
@@ -29826,7 +29933,7 @@ function liveBoardPose(s: Skater): string | null {
 
 /** Pose recorded on this Instant Replay frame. Undefined when the clip is not playing. */
 export function instantReplayPoseName(id: number): string | null | undefined {
-  if (world.replayKind !== "goal" || !replayPoseById || !replayPoseById.has(id)) return undefined;
+  if (!world.replay || !replayPoseById || !replayPoseById.has(id)) return undefined;
   return replayPoseById.get(id) ?? null;
 }
 
@@ -30589,6 +30696,18 @@ export function subscribeReplayBoard(listener: () => void): () => void {
   };
 }
 
+/** Actions readActions returned for this step. A second read would clear edges. */
+let stepActions: Actions | null = null;
+
+function snapCamBasis(): ReplayCamBasis {
+  return {
+    camFx: world.camFx,
+    camFz: world.camFz,
+    camRx: world.camRx,
+    camRz: world.camRz,
+  };
+}
+
 function recordReplay(force = false): void {
   if (world.replay) {
     dropFrameCollisions();
@@ -30645,6 +30764,9 @@ function recordReplay(force = false): void {
     },
     ...(collisions.length ? { collisions } : {}),
     ai: takeReplayFrameAi(),
+    ...(stepActions ? { actions: { ...stepActions } } : {}),
+    camBasis: snapCamBasis(),
+    seed: simSeedNow(),
   };
   replayW = (replayW + 1) % REPLAY_CAP;
   if (replayN < REPLAY_CAP) {
@@ -30769,6 +30891,8 @@ function applyReplaySnap(snap: ReplaySnap): void {
       world.lastShotSlap = snap.shot.lastShotSlap;
       world.lastShotBackhand = snap.shot.lastShotBackhand;
     }
+  }
+  if (world.replay) {
     const poses = new Map<number, string | null>();
     const posed = Math.min(snap.bodies.length, world.skaters.length);
     for (let i = 0; i < posed; i++) {
@@ -30914,6 +31038,9 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
         }
       : undefined,
     ...(snap.cam ? { cam: cloneReplayCam(snap.cam) } : {}),
+    ...(snap.actions ? { actions: { ...snap.actions } } : {}),
+    camBasis: { ...snap.camBasis },
+    seed: snap.seed,
   };
 }
 
@@ -31054,6 +31181,12 @@ export type ReplayFormationExport = {
   ai?: ReplayFrameAi;
   /** Camera that was on screen. Older files omit it. */
   cam?: ReplayCamSample;
+  /** Resolved controls for this frame. Older files omit it. Playback does not apply it. */
+  actions?: Actions;
+  /** Camera basis that interpreted the stick. Older files omit it. */
+  camBasis?: ReplayCamBasis;
+  /** Session seed. Present on the first frame of a download. Older files omit it. */
+  seed?: number;
 };
 
 function recordedRoster(b: ReplayBody, index: number): { side: "home" | "away"; kind: SkaterKind; number: number } {
@@ -31249,6 +31382,7 @@ function replayExport(
   original: ReplaySnap,
   adjusted: ReplaySnap,
   settings?: ReplaySettingsSnapshot,
+  seed?: number,
 ): ReplayFormationExport {
   const ot = original.oneTimer;
   const collision = exportedCollision(original.collisions);
@@ -31277,13 +31411,23 @@ function replayExport(
         }
       : {}),
     ...(original.cam ? { cam: cloneReplayCam(original.cam) } : {}),
+    ...(original.actions ? { actions: { ...original.actions } } : {}),
+    ...(original.camBasis ? { camBasis: { ...original.camBasis } } : {}),
+    ...(seed !== undefined ? { seed } : {}),
   };
 }
 
 /** Locked-frame positions. Null until the frame is locked. */
 export function exportReplayFrame(): ReplayFormationExport | null {
   if (!replayFrameLock || !replayEdit || !replayEditBase) return null;
-  return replayExport(replayEditIndex, world.replayT, replayEditBase, replayEdit, replayEditBase.settings);
+  return replayExport(
+    replayEditIndex,
+    world.replayT,
+    replayEditBase,
+    replayEdit,
+    replayEditBase.settings,
+    replayEditBase.seed,
+  );
 }
 
 function clearReplayRangeMarks(): void {
@@ -31336,7 +31480,16 @@ export function exportReplayRange(): ReplayFormationExport[] | null {
   for (let i = lo; i <= hi; i++) {
     const snap = replayPlay[i];
     if (!snap) continue;
-    out.push(replayExport(i, i / 60, snap, snap, out.length === 0 ? snap.settings : undefined));
+    out.push(
+      replayExport(
+        i,
+        i / 60,
+        snap,
+        snap,
+        out.length === 0 ? snap.settings : undefined,
+        out.length === 0 ? snap.seed : undefined,
+      ),
+    );
   }
   return out;
 }
@@ -31517,7 +31670,7 @@ function shuffleInstantModes(): InstantCam[] {
   if (world.shootout) return ["broadcast"];
   const modes: InstantCam[] = ["broadcast", "classic", "chase"];
   for (let i = modes.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(simRand() * (i + 1));
     const swap = modes[i]!;
     modes[i] = modes[j]!;
     modes[j] = swap;
@@ -32262,6 +32415,8 @@ export function beginPauseReplay(): boolean {
     ref4: snapOneRef(world.ref4),
     rage: snapRage(),
     targets: snapTargets(),
+    camBasis: snapCamBasis(),
+    seed: simSeedNow(),
   };
   replayPlay = raw;
   clearReplayRangeMarks();
@@ -32810,6 +32965,7 @@ function stepGoalieClear(dt: number): void {
     const inNet = inCageVolume(puck.x, puck.z, Math.max(puck.y, 0), netSide);
     const gloveAlong = (gp.x - netSide * GOAL_LINE_X) * netSide;
     if (inNet && gloveAlong <= 0.02) return;
+    if (goalieClaimBlocked()) return;
     noteUserPossession(g.id);
     puck.owner = g.id;
     puck.x = gp.x;
@@ -32822,7 +32978,7 @@ function stepGoalieClear(dt: number): void {
   }
   if (t < 1.22) {
     if (puck.owner === g.id) {
-      launchPuck(g, out * (8.2 + Math.random() * 2.4), (Math.random() - 0.5) * 4.2, 1.55);
+      launchPuck(g, out * (8.2 + simRand() * 2.4), (simRand() - 0.5) * 4.2, 1.55);
       g.coverPose = 0.48;
     }
     return;
@@ -32905,13 +33061,13 @@ function assignGoalCheer(side: "home" | "away", scorerId: number): void {
     at += 2;
     return true;
   };
-  const first = Math.random() < 0.5 ? 0 : 1;
+  const first = simRand() < 0.5 ? 0 : 1;
   const second = first === 0 ? 1 : 0;
   if (n >= 2) placePair(first);
-  if (n >= 4 && n - at >= 2 && (n - at > 2 || Math.random() < 0.45)) placePair(second);
-  const soloA = Math.random() < 0.5 ? 2 : 3;
+  if (n >= 4 && n - at >= 2 && (n - at > 2 || simRand() < 0.45)) placePair(second);
+  const soloA = simRand() < 0.5 ? 2 : 3;
   const soloB = soloA === 2 ? 3 : 2;
-  let flip = Math.random() < 0.5;
+  let flip = simRand() < 0.5;
   while (at < n) {
     let k = flip ? soloA : soloB;
     flip = !flip;
@@ -32921,7 +33077,7 @@ function assignGoalCheer(side: "home" | "away", scorerId: number): void {
     at++;
   }
   if (n > 1) {
-    const rot = Math.floor(Math.random() * n);
+    const rot = Math.floor(simRand() * n);
     const spun = kinds.map((_, i) => kinds[(i + rot) % n]!);
     for (let i = 0; i < n; i++) kinds[i] = spun[i]!;
   }
@@ -32936,10 +33092,10 @@ function assignGoalCheer(side: "home" | "away", scorerId: number): void {
     const a = ring[i]!.id;
     const b = ring[mateI]!.id;
     const key = a < b ? a * 32 + b : b * 32 + a;
-    if (!pairStraight.has(key)) pairStraight.set(key, Math.random() < 0.5 ? 1 : 0);
+    if (!pairStraight.has(key)) pairStraight.set(key, simRand() < 0.5 ? 1 : 0);
     cheerSlots[a] = {
       kind: k as 0 | 1,
-      hand: Math.random() < 0.5 ? 0 : 1,
+      hand: simRand() < 0.5 ? 0 : 1,
       straight: pairStraight.get(key)!,
       mate: b,
     };
@@ -32953,8 +33109,8 @@ function assignGoalCheer(side: "home" | "away", scorerId: number): void {
     if (k === 2 && n < 3) k = id === scorerId ? 0 : 3;
     cheerSlots[id] = {
       kind: k as 0 | 1 | 2 | 3,
-      hand: Math.random() < 0.5 ? 0 : 1,
-      straight: Math.random() < 0.5 ? 1 : 0,
+      hand: simRand() < 0.5 ? 0 : 1,
+      straight: simRand() < 0.5 ? 1 : 0,
       mate: k === 3 ? scorerId : -1,
     };
   }
@@ -32968,32 +33124,32 @@ function assignGoalCheer(side: "home" | "away", scorerId: number): void {
       }
     }
     if (partner) {
-      const kind: 0 | 1 = Math.random() < 0.5 ? 0 : 1;
+      const kind: 0 | 1 = simRand() < 0.5 ? 0 : 1;
       const straight: 0 | 1 = 0;
       cheerSlots[user.id] = {
         kind,
-        hand: Math.random() < 0.5 ? 0 : 1,
+        hand: simRand() < 0.5 ? 0 : 1,
         straight,
         mate: partner.id,
       };
       cheerSlots[partner.id] = {
         kind,
-        hand: Math.random() < 0.5 ? 0 : 1,
+        hand: simRand() < 0.5 ? 0 : 1,
         straight,
         mate: user.id,
       };
     } else if (user.id !== scorerId) {
       cheerSlots[user.id] = {
         kind: 3,
-        hand: Math.random() < 0.5 ? 0 : 1,
+        hand: simRand() < 0.5 ? 0 : 1,
         straight: 0,
         mate: scorerId,
       };
     } else {
       cheerSlots[user.id] = {
-        kind: Math.random() < 0.5 ? 0 : 1,
-        hand: Math.random() < 0.5 ? 0 : 1,
-        straight: Math.random() < 0.5 ? 1 : 0,
+        kind: simRand() < 0.5 ? 0 : 1,
+        hand: simRand() < 0.5 ? 0 : 1,
+        straight: simRand() < 0.5 ? 1 : 0,
         mate: ring[0]?.id ?? -1,
       };
     }
@@ -33465,9 +33621,9 @@ function kickPiece(
   p.rx = 0;
   p.ry = 0;
   p.rz = 0;
-  p.sx = (Math.random() - 0.5) * 16;
-  p.sy = (Math.random() - 0.5) * 14;
-  p.sz = (Math.random() - 0.5) * 16;
+  p.sx = (simRand() - 0.5) * 16;
+  p.sy = (simRand() - 0.5) * 14;
+  p.sz = (simRand() - 0.5) * 16;
 }
 
 function stepRagePiece(p: RagePiece, dt: number): void {
@@ -33574,9 +33730,9 @@ function launchRagePieces(s: Skater, rec: StickRage): void {
       dir.x,
       dir.y,
       dir.z,
-      -h.fx * (3.4 + Math.random() * 1.8) + post * h.fz * 1.4,
-      3.6 + Math.random() * 1.6,
-      -h.fz * (3.4 + Math.random() * 1.8) - post * h.fx * 1.4,
+      -h.fx * (3.4 + simRand() * 1.8) + post * h.fz * 1.4,
+      3.6 + simRand() * 1.6,
+      -h.fz * (3.4 + simRand() * 1.8) - post * h.fx * 1.4,
     );
   }
   if (!rec.shaft.on && s.smashHit > 0 && s.smash >= s.smashHit + 0.4) {
@@ -33588,9 +33744,9 @@ function launchRagePieces(s: Skater, rec: StickRage): void {
       dir.x,
       dir.y,
       dir.z,
-      -h.fx * (5.2 + Math.random() * 1.6) - post * h.fz * 1.8,
-      4.4 + Math.random() * 1.4,
-      -h.fz * (5.2 + Math.random() * 1.6) + post * h.fx * 1.8,
+      -h.fx * (5.2 + simRand() * 1.6) - post * h.fz * 1.8,
+      4.4 + simRand() * 1.4,
+      -h.fz * (5.2 + simRand() * 1.6) + post * h.fx * 1.8,
     );
   }
 }
@@ -34134,7 +34290,7 @@ function clearShootout(): void {
 function shuffleNums(list: readonly number[]): number[] {
   const out = [...list];
   for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(simRand() * (i + 1));
     const swap = out[i]!;
     out[i] = out[j]!;
     out[j] = swap;
@@ -34488,7 +34644,7 @@ function shootoutScores(side: "home" | "away"): boolean {
   const attack = side === "home" ? ui.userOffense : ui.cpuOffense;
   const defend = side === "home" ? ui.cpuGoalie : ui.userGoalie;
   const p = 0.34 + (attack - defend) * 0.28;
-  return Math.random() < Math.max(0.12, Math.min(0.7, p));
+  return simRand() < Math.max(0.12, Math.min(0.7, p));
 }
 
 function shootoutBench(side: "home" | "away"): number[] {
@@ -34623,6 +34779,7 @@ function beginAttempt(): void {
   world.stoppage = false;
   world.faceoff = false;
   world.whistle = null;
+  goalScoredClaimLock = false;
   world.lastShoot = -10;
   world.lastShooter = null;
   world.lastPass = -10;
@@ -34705,7 +34862,7 @@ function beginShootout(): void {
   if (world.shootout) return;
   const home = rosterShooters("home");
   const away = rosterShooters("away");
-  const first: "home" | "away" = Math.random() < 0.5 ? "home" : "away";
+  const first: "home" | "away" = simRand() < 0.5 ? "home" : "away";
   const uiRounds = useGame.getState();
   const rounds = seriesShootoutRounds(uiRounds.clockMode, uiRounds.shootoutRounds);
   world.shootout = {
@@ -36286,6 +36443,7 @@ function wearSkatersNow(): readonly WearSkater[] {
 export function stepSim(dt: number): void {
   dropFrameCollisions();
   const act = readActions();
+  stepActions = act;
   trackSkillStick(act);
   if (stepInstantReplay(dt, act)) return;
   if (stepPause(dt, act)) return;
@@ -36785,6 +36943,17 @@ export function applyLiveLineup(side: "home" | "away"): void {
   if (!mine && ui.chargeKind) ui.setCharge(0, null);
 }
 
+function debugSeedFromUrl(): number | null {
+  if (typeof window === "undefined" || typeof window.location?.search !== "string") return null;
+  const raw = new URLSearchParams(window.location.search).get("seed");
+  if (raw === null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) return null;
+  return n;
+}
+
+const debugSeed = debugSeedFromUrl();
+if (debugSeed !== null) setSimSeed(debugSeed);
 resetWorld();
 
 declare global {

@@ -164,7 +164,7 @@ export function inferNamedPose(s: Skater, index: number): string | null {
     const mounted = mountedFormationPose(s.id);
     if (mounted !== undefined) return mounted;
   }
-  if (!capturingGoaliePose && world.replayKind === "goal") {
+  if (!capturingGoaliePose && world.replay) {
     const recorded = instantReplayPoseName(s.id);
     if (recorded !== undefined && !shootoutStoredRage(s, recorded)) return recorded;
   }

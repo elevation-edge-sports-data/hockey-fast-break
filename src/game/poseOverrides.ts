@@ -2,7 +2,7 @@ import { Quaternion, Vector3, type Object3D } from "three";
 import { mirrorPoseJoints } from "./poseMirror";
 import { goalieHandPivotShift, torsoPivotY } from "./goalieStance";
 import { goalieBladeKnobShift, goalieStickKnobShift } from "./stickKnobPivot";
-import { world, type Skater } from "./sim";
+import { mountedFormationPose, world, type Skater } from "./sim";
 import bundledOverrides from "./poseOverrides.example.json";
 
 const _poseShift = new Vector3();
@@ -331,7 +331,9 @@ export function poseHasJoint(name: string | null, id: PoseJointId): boolean {
 
 export function stampPoseOverride(index: number, s: Skater, groups: Partial<Record<PoseJointId, Object3D | null>>): boolean {
   const name = namedPoseFor(s, index);
-  if (!name) return false;
+  if (!name) {
+    return applyPoseJoints(s.kind === "goalie" ? "goalieUpright" : "ready", groups);
+  }
 
   // Continuous stride cycles (no hard switch). Same cosine phase as puck possess.
   if (!world.poseHold && isContinuousStride(name) && (live.strideLeft || live.strideRight)) {
@@ -367,24 +369,31 @@ export function stampPoseOverride(index: number, s: Skater, groups: Partial<Reco
     return ok;
   }
 
-  // General crossfade on named-pose change
-  const prev = lastName.get(s.id);
-  if (prev && prev !== name && !world.poseHold) {
-    let cf = crossfade.get(s.id);
-    if (!cf || cf.to !== name) {
-      cf = { from: prev, to: name, start: world.time };
-      crossfade.set(s.id, cf);
+  // General crossfade on named-pose change. Skipped in replay so the recorded
+  // pose string is authoritative and does not depend on the in-memory Maps.
+  // A downloaded frame also skips it: world.replay stays false and world.time
+  // does not advance, so the blend would never reach the discrete pose.
+  if (!world.replay && mountedFormationPose(s.id) === undefined) {
+    const prev = lastName.get(s.id);
+    if (prev && prev !== name && !world.poseHold) {
+      let cf = crossfade.get(s.id);
+      if (!cf || cf.to !== name) {
+        cf = { from: prev, to: name, start: world.time };
+        crossfade.set(s.id, cf);
+      }
+      const u = Math.min(1, (world.time - cf.start) / CROSSFADE_SEC);
+      if (u < 1 && live[cf.from]) {
+        return applyBlendedPoseJoints(cf.from, name, u, groups);
+      }
+      crossfade.delete(s.id);
     }
-    const u = Math.min(1, (world.time - cf.start) / CROSSFADE_SEC);
-    if (u < 1 && live[cf.from]) {
-      return applyBlendedPoseJoints(cf.from, name, u, groups);
-    }
-    crossfade.delete(s.id);
   }
 
   lastName.set(s.id, name);
   crossfade.delete(s.id);
-  if (!live[name]) return false;
+  if (!live[name]) {
+    return applyPoseJoints(s.kind === "goalie" ? "goalieUpright" : "ready", groups);
+  }
   return applyPoseJoints(name, groups);
 }
 

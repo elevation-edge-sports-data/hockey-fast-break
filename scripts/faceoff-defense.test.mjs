@@ -46,7 +46,7 @@ const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
 
-const { resetWorld, stepSim, world } = sim;
+const { resetWorld, stepSim, world, setSimRandom } = sim;
 const { useGame } = store;
 const { setInjectedKeys } = input;
 const { GOAL_W } = rink;
@@ -93,13 +93,12 @@ test("a faceoff pass back keeps the left defenseman on his side, then he chases 
   assert.ok(ldZ0 > 1, `LD faceoff z ${ldZ0.toFixed(2)}`);
   assert.ok(rdZ0 < -1, `RD faceoff z ${rdZ0.toFixed(2)}`);
 
-  const realRandom = Math.random;
-  Math.random = () => 0.9;
+  setSimRandom(() => 0.9);
   setInjectedKeys(["KeyW", "KeyD", "KeyE"]);
   try {
     step(1);
   } finally {
-    Math.random = realRandom;
+    setSimRandom(null);
   }
   setInjectedKeys([]);
   assert.equal(world.faceoff, false);
@@ -165,8 +164,7 @@ test("away defensemen keep a gap and their faceoff sides through the draw", () =
   const rdSign = Math.sign(rd.z);
   assert.ok(ldSign !== 0 && rdSign === -ldSign, `faceoff sides ${ld.z.toFixed(2)} ${rd.z.toFixed(2)}`);
   let minSep = Infinity;
-  const realRandom = Math.random;
-  Math.random = () => 0.97;
+  setSimRandom(() => 0.97);
   try {
     for (let i = 0; i < 150; i++) {
       step(1);
@@ -175,7 +173,7 @@ test("away defensemen keep a gap and their faceoff sides through the draw", () =
       assert.ok(rd.z * rdSign > 0.8, `RD left his side (z ${rd.z.toFixed(2)})`);
     }
   } finally {
-    Math.random = realRandom;
+    setSimRandom(null);
   }
   assert.ok(minSep > 2.2, `away D closed to ${minSep.toFixed(2)}`);
 });

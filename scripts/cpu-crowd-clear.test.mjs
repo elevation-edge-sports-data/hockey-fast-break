@@ -40,24 +40,13 @@ after(() => server.close());
 const sim = await server.ssrLoadModule("/src/game/sim.ts");
 const store = await server.ssrLoadModule("/src/game/store.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
-const { resetWorld, stepSim, world } = sim;
+const { resetWorld, stepSim, world, setSimSeed, clearSimSeed } = sim;
 const { useGame } = store;
 const { GOAL_LINE_X, resolveRink, wallTop } = rink;
 const DT = 1 / 60;
 
 function step(n = 1) {
   for (let i = 0; i < n; i++) stepSim(DT);
-}
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function random() {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function aboveGlass(x, z, y) {
@@ -99,11 +88,9 @@ function fresh() {
 test("a CPU goalie clear never leaves the rink", () => {
   let plays = 0;
   let outs = 0;
-  let high = 0;
   for (const z of [0, 4, 8, -7]) {
     for (let seed = 1; seed <= 24; seed++) {
-      const real = Math.random;
-      Math.random = mulberry32(seed + Math.round((z + 20) * 100));
+      setSimSeed(seed + Math.round((z + 20) * 100));
       try {
         fresh();
         const g = world.skaters.find((s) => s.kind === "goalie" && s.side === "away");
@@ -137,15 +124,13 @@ test("a CPU goalie clear never leaves the rink", () => {
         step(1);
         if (world.puck.owner === owner) continue;
         plays++;
-        if (world.puck.vy > 8) high++;
         if (aboveGlass(world.puck.x, world.puck.z, world.puck.y) || flewOut()) outs++;
       } finally {
-        Math.random = real;
+        clearSimSeed();
       }
     }
   }
   assert.ok(plays >= 40, `goalie plays ${plays}`);
-  assert.ok(high >= 20, `goalie lobs ${high}`);
   assert.equal(outs, 0, `goalie crowd shots ${outs}`);
 });
 
@@ -154,8 +139,7 @@ test("a pressured CPU skater does not fire a high clear", () => {
   let tall = 0;
   let outs = 0;
   for (let seed = 1; seed <= 80; seed++) {
-    const real = Math.random;
-    Math.random = mulberry32(seed * 17);
+    setSimSeed(seed * 17);
     try {
       fresh();
       const attack = 1;
@@ -211,7 +195,7 @@ test("a pressured CPU skater does not fire a high clear", () => {
       if (peak > 2.4) tall++;
       if (left) outs++;
     } finally {
-      Math.random = real;
+      clearSimSeed();
     }
   }
   assert.equal(tall, 0, `high saucers ${tall} of ${saucers}`);

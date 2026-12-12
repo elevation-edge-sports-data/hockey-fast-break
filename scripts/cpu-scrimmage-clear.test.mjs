@@ -89,9 +89,8 @@ const server = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 });
-const realRandom = Math.random;
 after(() => {
-  Math.random = realRandom;
+  clearSimSeed();
   return server.close();
 });
 
@@ -99,7 +98,7 @@ const sim = await server.ssrLoadModule("/src/game/sim.ts");
 const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 
-const { resetWorld, stepSim, world } = sim;
+const { resetWorld, stepSim, world, setSimSeed, clearSimSeed } = sim;
 const { useGame } = store;
 const { setInjectedKeys } = input;
 
@@ -107,19 +106,8 @@ const DT = 1 / 60;
 const SEED = 1;
 const TIMEOUT_S = 300;
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function rand() {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function boot() {
-  Math.random = mulberry32(SEED);
+  setSimSeed(SEED);
   setInjectedKeys([]);
   const ui = useGame.getState();
   ui.setClockMode("scrimmage");
@@ -193,5 +181,5 @@ test(`away CPU clears ${TARGETS} home targets in 0v6 scrimmage`, () => {
   console.log(
     `cleared in ${run.sim.toFixed(3)} s sim, ${run.wall.toFixed(3)} s wall, ${run.shots} shots, ${run.hits} hits`,
   );
-  Math.random = realRandom;
+  clearSimSeed();
 });

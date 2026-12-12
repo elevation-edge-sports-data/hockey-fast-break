@@ -45,7 +45,7 @@ const input = await server.ssrLoadModule("/src/game/input.ts");
 const poses = await server.ssrLoadModule("/src/game/poseOverrideInfer.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
 
-const { resetWorld, stepSim, world, rageDraw, checkedCyclePose, defendDir, installControlsProbe, armStickRage, stepRagePreview, beginPauseReplay, stopPauseReplay } = sim;
+const { resetWorld, stepSim, world, rageDraw, checkedCyclePose, defendDir, installControlsProbe, armStickRage, stepRagePreview, beginPauseReplay, stopPauseReplay, setSimRandom } = sim;
 const { GOAL_LINE_X } = rink;
 const { inferNamedPose } = poses;
 const { useGame } = store;
@@ -161,8 +161,7 @@ test("user goal: one CPU skater breaks a stick, and the goalie does not", () => 
 
 test("user goal: a CPU skater checks the referee through absorb, tumble, and recover", () => {
   sheet("game");
-  const orig = Math.random;
-  Math.random = () => 0.9;
+  setSimRandom(() => 0.9);
   try {
     score(world.homeAttack);
     let down = [];
@@ -202,7 +201,7 @@ test("user goal: a CPU skater checks the referee through absorb, tumble, and rec
     assert.equal(goalie("away").smashKind, 0);
     assert.equal(reactions, 2, `reactions ${reactions}`);
   } finally {
-    Math.random = orig;
+    setSimRandom(null);
   }
 });
 
@@ -377,8 +376,7 @@ test("check refs off: scored-on skaters still rage and the officials stay up", (
 
 test("scrimmage knockdown: the other team rages without a goalie", () => {
   sheet("scrimmage");
-  const orig = Math.random;
-  Math.random = () => 0.9;
+  setSimRandom(() => 0.9);
   try {
     score(world.homeAttack);
     assert.equal(world.whistle, "goal");
@@ -403,7 +401,7 @@ test("scrimmage knockdown: the other team rages without a goalie", () => {
     assert.equal(world.stoppage, false);
     assert.equal(world.faceoff, true);
   } finally {
-    Math.random = orig;
+    setSimRandom(null);
   }
 });
 
