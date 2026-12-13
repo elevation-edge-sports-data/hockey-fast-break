@@ -688,12 +688,9 @@ function JerseyCrest({ kitId, y }: { kitId: number; y: number }) {
   );
 }
 const shadowGeo = new THREE.CircleGeometry(0.42, 16);
-const puckDiscGeo = new THREE.CircleGeometry(PUCK_MARK_INNER, 28);
 const puckRingGeo = new THREE.RingGeometry(PUCK_MARK_INNER, PUCK_MARK_OUTER, 32);
 const puckShadowGeo = new THREE.CircleGeometry(0.08, 12);
 const ringGeo = new THREE.RingGeometry(USER_MARK_INNER, USER_MARK_OUTER, 48);
-const goalieRingGeo = new THREE.RingGeometry(1.02, 1.38, 48);
-const goalieDiscGeo = new THREE.CircleGeometry(1.08, 32);
 const _fromY = new THREE.Vector3(0, 1, 0);
 const _ikDown = new THREE.Vector3(0, -1, 0);
 const _ikTo = new THREE.Vector3();
@@ -1158,12 +1155,14 @@ function makeKitMats(kit: UniformKit, num: number, goalie = false): KitMats {
     ...shared,
     ring: shared.ring.clone(),
     ringFill: shared.ringFill.clone(),
+    shadow: shared.shadow.clone(),
   };
 }
 
 function disposeKit(m: KitMats) {
   m.ring.dispose();
   m.ringFill.dispose();
+  m.shadow.dispose();
 }
 
 function stickLayout(goalie: boolean) {
@@ -1575,14 +1574,6 @@ function seatBlade(stick: THREE.Group, blade: THREE.Group, lock = true) {
     if (_corner.y < minY) minY = _corner.y;
   }
   if (minY < Infinity && (lock || minY < STICK_ICE_Y)) stick.position.y += STICK_ICE_Y - minY;
-}
-
-/** Possession ring on the puck. Root scale is 1.14, so this is not a raw offset. */
-export function seatGoalieRing(root: THREE.Object3D, ring: THREE.Object3D, puckX: number, puckZ: number): void {
-  root.updateWorldMatrix(true, false);
-  _corner.set(puckX, root.position.y, puckZ);
-  root.worldToLocal(_corner);
-  ring.position.set(_corner.x, 0, _corner.z);
 }
 
 /** Backskate chest points at the other end. Otherwise the sim yaw, which already does. */
@@ -3911,7 +3902,7 @@ function playerShadowCom(body: THREE.Object3D, out: THREE.Vector3) {
 /**
  * Flat team mark on the rink at world `(worldX, 0, worldZ)`.
  * Child meshes already sit in XZ at y=0.02 and y=0.03, so this group stays level.
- * `scaleX` / `scaleZ` are the world radii factors (goalie pulse, after undoing root scale).
+ * `scaleX` / `scaleZ` are the world scale. The matrix write cancels parent scale.
  */
 function plantFlatRinkMark(mark: THREE.Object3D, worldX: number, worldZ: number, scaleX: number, scaleZ: number) {
   const parent = mark.parent;
@@ -5663,16 +5654,31 @@ export function PlayerMesh({
       }
     }
     if (ring.current) {
-      const holding = goalie && world.puck.owner === index;
-      ring.current.visible = world.userId === index || holding || world.wingL === index || world.wingR === index;
-      if (goalie) {
-        const pulse = holding ? 1.08 + 0.12 * Math.abs(Math.sin(world.time * 7.4)) : 1;
-        ring.current.scale.set(pulse / 1.14, 1, pulse / 1.14);
-        mats.ring.color.set(homeKit === 5 && kit.id === 5 ? "#000000" : "#f4f8ff");
-        mats.ring.opacity = holding ? 1 : 0.88;
-        mats.ringFill.opacity = holding ? 0.55 : 0.3;
-        if (holding) seatGoalieRing(g, ring.current, world.puck.x, world.puck.z);
-        else ring.current.position.set(0, 0, 0);
+      ring.current.visible = world.userId === index || world.wingL === index || world.wingR === index;
+      if (!goalie) {
+        // Original skater control ring: leave color and opacity alone (set by makeKitMats).
+        ring.current.scale.set(1, 1, 1);
+        ring.current.position.set(0, 0, 0);
+      } else {
+        // Goalie control ring matches skater ring color and style.
+        ring.current.scale.set(1, 1, 1);
+        ring.current.position.set(0, 0, 0);
+        mats.ring.color.set(kit.id === 5 ? "#000000" : kit.ribbon);
+        mats.ring.opacity = 0.92;
+      }
+    }
+    // Possession indicator: recolor the existing shadow when this player has the puck.
+    // Independent of the control ring.
+    if (mats.shadow) {
+      const hasPuck = world.puck.owner === index;
+      if (hasPuck) {
+        // Team color (ribbon). Fallback to a readable light color if the kit is the black one.
+        const teamColor = kit.id === 5 ? "#e8e8e8" : kit.ribbon;
+        mats.shadow.color.set(teamColor);
+        mats.shadow.opacity = 0.5;
+      } else {
+        mats.shadow.color.set("#000000");
+        mats.shadow.opacity = 0.28;
       }
     }
     if (!goalie && head.current && !stampedPose) {
@@ -5726,9 +5732,8 @@ export function PlayerMesh({
     if (shadow.current || ring.current) playerShadowCom(body.current ?? g, _shadowCom);
     if (shadow.current) plantRinkShadowAt(shadow.current, _shadowCom.x, _shadowCom.z, goalie ? 1.14 : 1);
     if (ring.current) {
-      // Same ice XZ as the shadow, including a holding goalie. seatGoalieRing still runs above for that hold.
-      const fit = goalie ? 1.14 : 1;
-      plantFlatRinkMark(ring.current, _shadowCom.x, _shadowCom.z, ring.current.scale.x * fit, ring.current.scale.z * fit);
+      // Same ice XZ as the shadow. Control scale is 1 for skaters and goalies.
+      plantFlatRinkMark(ring.current, _shadowCom.x, _shadowCom.z, ring.current.scale.x, ring.current.scale.z);
     }
     // Slap aim, arm IK, the lead leg, and the torso plant all run above. Stamp again
     // so every saved rotation and position is the last joint write of the frame.
@@ -5765,8 +5770,7 @@ export function PlayerMesh({
       if (shadow.current || ring.current) playerShadowCom(body.current, _shadowCom);
       if (shadow.current) plantRinkShadowAt(shadow.current, _shadowCom.x, _shadowCom.z, goalie ? 1.14 : 1);
       if (ring.current) {
-        const fit = goalie ? 1.14 : 1;
-        plantFlatRinkMark(ring.current, _shadowCom.x, _shadowCom.z, ring.current.scale.x * fit, ring.current.scale.z * fit);
+        plantFlatRinkMark(ring.current, _shadowCom.x, _shadowCom.z, ring.current.scale.x, ring.current.scale.z);
       }
     } else if (!showPreview) {
       if (DEBUG_POSE_FALLBACK && namedPoseFor(s, index) === null) {
@@ -5799,8 +5803,7 @@ export function PlayerMesh({
     <group ref={root} onClick={onJointClick && world.poseEditorActive ? selectPoseJoint : undefined}>
       <mesh ref={shadow} geometry={shadowGeo} material={mats.shadow} rotation={[-Math.PI / 2, 0, 0]} position={[0, SHADOW_ICE_Y, 0]} />
       <group ref={ring} visible={false}>
-        {goalie ? <mesh geometry={goalieDiscGeo} material={mats.ringFill} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]} /> : null}
-        <mesh geometry={goalie ? goalieRingGeo : ringGeo} material={mats.ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]} />
+        <mesh geometry={ringGeo} material={mats.ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]} />
       </group>
       <group ref={body}>
         <group name="torsoFrame" position={[0, -torsoPivot, 0]}>
@@ -6279,7 +6282,7 @@ export function SeatedPlayer({
   };
   return (
     <group onClick={onJointClick && world.poseEditorActive ? selectPoseJoint : undefined}>
-      {poseId === "bench" || poseId === "goalieBench" ? null : (
+      {poseId === "bench" || poseId === "benchCelebrate" || poseId === "goalieBench" || poseId === "goalieBenchCelebrate" ? null : (
         <mesh geometry={shadowGeo} material={mats.shadow} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0.18]} scale={[0.9, 1.15, 0.7]} />
       )}
       <group ref={body} rotation={[seatPitch, 0, 0]}>
@@ -6882,26 +6885,6 @@ export function PuckMesh() {
       }),
     [],
   );
-  const bandMat = useMemo(
-    () =>
-      new THREE.MeshStandardMaterial({
-        color: "#2a2a2a",
-        roughness: 0.5,
-        metalness: 0.08,
-      }),
-    [],
-  );
-  const discMat = useMemo(
-    () =>
-      new THREE.MeshBasicMaterial({
-        color: "#8a9098",
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    [],
-  );
   const ringMat = useMemo(
     () =>
       new THREE.MeshBasicMaterial({
@@ -6913,14 +6896,40 @@ export function PuckMesh() {
       }),
     [],
   );
+  const trailGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const count = 60; // ~1s at 60 Hz
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    geo.setDrawRange(0, 0);
+    return geo;
+  }, []);
+  const trailMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    [],
+  );
+  const trailLine = useMemo(() => {
+    const line = new THREE.Line(trailGeo, trailMat);
+    line.frustumCulled = false;
+    line.geometry.setDrawRange(0, 0);
+    return line;
+  }, [trailGeo, trailMat]);
+  const history = useRef<{ x: number; z: number; t: number }[]>([]);
   useLayoutEffect(
     () => () => {
       puckMat.dispose();
-      bandMat.dispose();
-      discMat.dispose();
       ringMat.dispose();
+      trailMat.dispose();
+      trailGeo.dispose();
     },
-    [puckMat, bandMat, discMat, ringMat],
+    [puckMat, ringMat, trailMat, trailGeo],
   );
   useFrame(() => {
     const g = ref.current;
@@ -6932,19 +6941,86 @@ export function PuckMesh() {
     if (mark.current) {
       mark.current.position.set(world.puck.x, 0.018, world.puck.z);
     }
+    if (trailLine) {
+      const ui = useGame.getState();
+      if (world.replay || ui.paused) {
+        trailLine.visible = false;
+        history.current.length = 0;
+        if (trailLine.geometry) trailLine.geometry.setDrawRange(0, 0);
+        return;
+      }
+      const now = world.time;
+      const px = world.puck.x;
+      const pz = world.puck.z;
+      const last = history.current[history.current.length - 1];
+      if (last) {
+        const jump = Math.hypot(px - last.x, pz - last.z);
+        if (jump > 10) {
+          history.current.length = 0;
+          trailLine.geometry.setDrawRange(0, 0);
+          trailLine.visible = false;
+        }
+      }
+      const speed = Math.hypot(world.puck.vx, world.puck.vz);
+
+      // Record a point while the puck is moving, owned or loose.
+      if (speed > 0.4) {
+        history.current.push({ x: px, z: pz, t: now });
+      }
+      // Keep only the last 0.5 seconds.
+      const cutoff = now - 0.5;
+      while (history.current.length && history.current[0].t < cutoff) {
+        history.current.shift();
+      }
+
+      const pts = history.current;
+      const pos = trailLine.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const col = trailLine.geometry.getAttribute("color") as THREE.BufferAttribute;
+      const n = Math.min(pts.length, pos.count);
+
+      // Team color of current owner, else last passer, else last shooter.
+      const ownerId = world.puck.owner ?? world.lastPasser ?? world.lastShooter;
+      const skater = ownerId !== null ? world.skaters[ownerId] : undefined;
+      let r = 0.9, g = 0.94, b = 1;
+      if (skater) {
+        const kitId = skater.side === "home" ? useGame.getState().homeKit : useGame.getState().awayKit;
+        const kit = kitById(kitId);
+        const hex = kit.id === 5 ? "#e8e8e8" : kit.ribbon;
+        const c = new THREE.Color(hex);
+        r = c.r; g = c.g; b = c.b;
+      }
+
+      const halfW = 0.052; // puck radius
+      for (let i = 0; i < n; i++) {
+        const p = pts[pts.length - n + i];
+        const prev = i > 0 ? pts[pts.length - n + i - 1] : p;
+        const dx = p.x - prev.x;
+        const dz = p.z - prev.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const nx = -dz / len;
+        const nz = dx / len;
+        // Two vertices per point for a thin ribbon (left/right of the path).
+        // We only have one vertex slot per point in this simple version, so we
+        // write a single centered line and rely on line width. For a proper ribbon
+        // we rebuild the geometry as a line for now.
+        pos.setXYZ(i, p.x, 0.03, p.z);
+        col.setXYZ(i, r, g, b);
+      }
+      pos.needsUpdate = true;
+      col.needsUpdate = true;
+      trailLine.geometry.setDrawRange(0, n);
+      trailLine.visible = n > 1 && speed > 0.4;
+    }
   });
   return (
     <>
+      <primitive object={trailLine} />
       <group ref={mark}>
-        <mesh geometry={puckDiscGeo} material={discMat} rotation={[-Math.PI / 2, 0, 0]} />
         <mesh geometry={puckRingGeo} material={ringMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} />
       </group>
       <group ref={ref}>
         <mesh material={puckMat} position={[0, 0, 0]} castShadow>
           <cylinderGeometry args={[0.052, 0.052, 0.032, 22]} />
-        </mesh>
-        <mesh material={bandMat} position={[0, 0, 0]}>
-          <torusGeometry args={[0.04, 0.006, 6, 18]} />
         </mesh>
       </group>
       <DrillGhostPucks />

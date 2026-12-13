@@ -39,15 +39,22 @@ const PUBLIC_POSE_IDS = new Set([
   "recover",
   "celebrate",
   "debug",
+  "celebrate1",
+  "celebrate2",
   "rage1",
   "rage2",
+  "rage3",
+  "rage4",
   "fight",
   "bench",
+  "benchCelebrate",
   "goalieUpright",
   "goalieUprightGlove",
   "goalieUprightBlocker",
   "goalieRage1",
   "goalieRage2",
+  "goalieRage3",
+  "goalieRage4",
   "goalieButterfly",
   "goaliePokeCheck",
   "goalieMid",
@@ -55,6 +62,7 @@ const PUBLIC_POSE_IDS = new Set([
   "goalieCheer",
   "goalieDebug",
   "goalieBench",
+  "goalieBenchCelebrate",
   "goaliePlayPuck1",
   "goaliePlayPuck2",
   "goalieCover",
@@ -140,6 +148,14 @@ function publicPoseOverridesPlugin() {
       if (data.goalieRage && !data.goalieRage2) data.goalieRage2 = JSON.parse(JSON.stringify(data.goalieRage));
       if (data.puckPossess && !data.puckPossess1) data.puckPossess1 = JSON.parse(JSON.stringify(data.puckPossess));
       if (data.puckPossess && !data.puckPossess2) data.puckPossess2 = JSON.parse(JSON.stringify(data.puckPossess));
+      if (data.celebrate && !data.celebrate1) data.celebrate1 = JSON.parse(JSON.stringify(data.celebrate));
+      if (data.celebrate && !data.celebrate2) data.celebrate2 = JSON.parse(JSON.stringify(data.celebrate));
+      if (data.rage2 && !data.rage3) data.rage3 = JSON.parse(JSON.stringify(data.rage2));
+      if (data.rage2 && !data.rage4) data.rage4 = JSON.parse(JSON.stringify(data.rage2));
+      if (data.goalieRage2 && !data.goalieRage3) data.goalieRage3 = JSON.parse(JSON.stringify(data.goalieRage2));
+      if (data.goalieRage2 && !data.goalieRage4) data.goalieRage4 = JSON.parse(JSON.stringify(data.goalieRage2));
+      if (data.bench && !data.benchCelebrate) data.benchCelebrate = JSON.parse(JSON.stringify(data.bench));
+      if (data.goalieBench && !data.goalieBenchCelebrate) data.goalieBenchCelebrate = JSON.parse(JSON.stringify(data.goalieBench));
       const next: Record<string, unknown> = {};
       for (const key of Object.keys(data)) {
         if (PUBLIC_POSE_IDS.has(key)) next[key] = data[key];

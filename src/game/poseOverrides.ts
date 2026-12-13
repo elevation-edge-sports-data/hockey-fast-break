@@ -124,6 +124,14 @@ function asFile(value: unknown): PoseFile {
   if (file.puckPossess && !file.puckPossess2) file.puckPossess2 = cloneJoints(file.puckPossess);
   if (file.celebrate && !file.debug) file.debug = cloneJoints(file.celebrate);
   if (file.goalieCheer && !file.goalieDebug) file.goalieDebug = cloneJoints(file.goalieCheer);
+  if (file.celebrate && !file.celebrate1) file.celebrate1 = cloneJoints(file.celebrate);
+  if (file.celebrate && !file.celebrate2) file.celebrate2 = cloneJoints(file.celebrate);
+  if (file.rage2 && !file.rage3) file.rage3 = cloneJoints(file.rage2);
+  if (file.rage2 && !file.rage4) file.rage4 = cloneJoints(file.rage2);
+  if (file.goalieRage2 && !file.goalieRage3) file.goalieRage3 = cloneJoints(file.goalieRage2);
+  if (file.goalieRage2 && !file.goalieRage4) file.goalieRage4 = cloneJoints(file.goalieRage2);
+  if (file.bench && !file.benchCelebrate) file.benchCelebrate = cloneJoints(file.bench);
+  if (file.goalieBench && !file.goalieBenchCelebrate) file.goalieBenchCelebrate = cloneJoints(file.goalieBench);
   return file;
 }
 
@@ -363,6 +371,21 @@ export function poseHasJoint(name: string | null, id: PoseJointId): boolean {
   if (!name) return false;
   const v = live[name]?.[id];
   return !!v && v.length >= 3;
+}
+
+/** Start a discrete-pose crossfade in the sim, before the replay snap is recorded.
+ * stampPoseOverride keeps lastName on the previous pose until the blend ends, so this
+ * only ensures the Cross entry exists. Continuous and special blends clear it in the stamp.
+ */
+export function syncPoseCrossfade(id: number, name: string | null): void {
+  if (!name || world.poseHold) return;
+  const prev = lastName.get(id);
+  if (prev && prev !== name) {
+    const cf = crossfade.get(id);
+    if (!cf || cf.to !== name) {
+      crossfade.set(id, { from: prev, to: name, start: world.time });
+    }
+  }
 }
 
 export function stampPoseOverride(index: number, s: Skater, groups: Partial<Record<PoseJointId, Object3D | null>>): boolean {

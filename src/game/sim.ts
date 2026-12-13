@@ -76,7 +76,7 @@ import {
 import { clearIceWear, noteSkateWear, type WearClock, type WearSkater } from "./iceWear";
 import { CROWD_PUCK_R, outsideStandFootprint, sweepCrowd } from "./crowd";
 import { kitById } from "./uniforms";
-import { captureCrossfade, prepareCrossfadeRestore, restoreCrossfade, type PoseCrossfade } from "./poseOverrides";
+import { captureCrossfade, prepareCrossfadeRestore, restoreCrossfade, syncPoseCrossfade, type PoseCrossfade } from "./poseOverrides";
 
 export type SkaterKind = "winger" | "defense" | "goalie";
 export type FaceoffPhase = "hold" | "lower" | "fake" | "drop" | "live";
@@ -30736,6 +30736,15 @@ function recordReplay(force = false): void {
     return;
   }
   settleSkaterBoards();
+  // Start discrete crossfades before the snap so the first frame of a new pose
+  // records the blend. Otherwise replay hard-cuts to the target for one frame
+  // then blends back (the shot-windup and celebrate double-clutch).
+  if (replayPoseSample) {
+    for (let i = 0; i < world.skaters.length; i++) {
+      const sk = world.skaters[i]!;
+      syncPoseCrossfade(sk.id, replayPoseSample(sk, i));
+    }
+  }
   const ceremony = world.faceoff && world.faceoffPhase !== "hold";
   const collisions = takeFrameCollisions();
   replayBuf[replayW] = {

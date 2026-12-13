@@ -37,15 +37,22 @@ export const PUBLIC_POSES = [
   "recover",
   "celebrate",
   "debug",
+  "celebrate1",
+  "celebrate2",
   "rage1",
   "rage2",
+  "rage3",
+  "rage4",
   "fight",
   "bench",
+  "benchCelebrate",
   "goalieUpright",
   "goalieUprightGlove",
   "goalieUprightBlocker",
   "goalieRage1",
   "goalieRage2",
+  "goalieRage3",
+  "goalieRage4",
   "goalieButterfly",
   "goaliePokeCheck",
   "goalieMid",
@@ -53,6 +60,7 @@ export const PUBLIC_POSES = [
   "goalieCheer",
   "goalieDebug",
   "goalieBench",
+  "goalieBenchCelebrate",
   "goaliePlayPuck1",
   "goaliePlayPuck2",
   "goalieCover",
@@ -302,6 +310,8 @@ function publicGoalie(pose: PublicPoseId): boolean {
     pose === "goalieUprightBlocker" ||
     pose === "goalieRage1" ||
     pose === "goalieRage2" ||
+    pose === "goalieRage3" ||
+    pose === "goalieRage4" ||
     pose === "goalieButterfly" ||
     pose === "goaliePokeCheck" ||
     pose === "goalieGloveSave" ||
@@ -316,6 +326,7 @@ function publicGoalie(pose: PublicPoseId): boolean {
     pose === "goalieCheer" ||
     pose === "goalieDebug" ||
     pose === "goalieBench" ||
+    pose === "goalieBenchCelebrate" ||
     pose === "goaliePlayPuck1" ||
     pose === "goaliePlayPuck2" ||
     pose === "goalieCover"
@@ -434,19 +445,26 @@ export function applyPose(pose: PublicPoseId): number {
       break;
     case "celebrate":
     case "debug":
+    case "celebrate1":
+    case "celebrate2":
       s.celebrate = 2;
       world.time = 0.7;
       break;
     case "rage1":
     case "rage2":
+    case "rage3":
+    case "rage4":
       break;
     case "bench":
+    case "benchCelebrate":
       break;
     case "goalieUpright":
     case "goalieUprightGlove":
     case "goalieUprightBlocker":
     case "goalieRage1":
-    case "goalieRage2": {
+    case "goalieRage2":
+    case "goalieRage3":
+    case "goalieRage4": {
       const end = defendDir(s.side) > 0 ? 1 : -1;
       const edge = BLUE_X + BLUE_LINE_W * 0.5;
       loosePuck(-end * (edge + 6), 0);
@@ -480,6 +498,7 @@ export function applyPose(pose: PublicPoseId): number {
       world.time = 0.7;
       break;
     case "goalieBench":
+    case "goalieBenchCelebrate":
       break;
     case "goaliePlayPuck1":
     case "goaliePlayPuck2":
