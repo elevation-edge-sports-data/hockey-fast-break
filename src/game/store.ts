@@ -190,6 +190,7 @@ type GameUi = {
   logoLibraryRev: number;
   /** Overhead board. On unless the player turned it off. */
   jumbotronEnabled: boolean;
+  puckTrailEnabled: boolean;
   pad: "Keyboard" | "Gamepad";
   hasPuck: boolean;
   charge: number;
@@ -294,6 +295,7 @@ type GameUi = {
   /** A folder import: follow the home kit. The single custom image stays stored. */
   applyLogoImport: () => void;
   setJumbotronEnabled: (v: boolean) => void;
+  setPuckTrailEnabled: (v: boolean) => void;
   setPad: (s: "Keyboard" | "Gamepad") => void;
   setHasPuck: (v: boolean) => void;
   setCharge: (
@@ -1016,6 +1018,7 @@ export const useGame = create<GameUi>((set, get) => ({
   jerseyLogoZoom: loadJerseyLogoZoom(),
   logoLibraryRev: 0,
   jumbotronEnabled: loadFlag("hfb-jumbotron", true),
+  puckTrailEnabled: loadFlag("hfb-puck-trail", true),
   pad: "Keyboard",
   hasPuck: false,
   charge: 0,
@@ -1225,6 +1228,10 @@ export const useGame = create<GameUi>((set, get) => ({
   setJumbotronEnabled: (v) => {
     saveFlag("hfb-jumbotron", v);
     set({ jumbotronEnabled: v });
+  },
+  setPuckTrailEnabled: (v) => {
+    saveFlag("hfb-puck-trail", v);
+    set({ puckTrailEnabled: v });
   },
   setPad: (s) => set({ pad: s }),
   setHasPuck: (v) => set({ hasPuck: v }),

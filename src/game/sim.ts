@@ -13025,9 +13025,9 @@ function tryGoalieCreasePoke(puck: Puck, prevX: number, prevZ: number, prevY: nu
 }
 
 /** How far past this goal line a projected intercept is still worth skating to. */
-const GOALIE_INTERCEPT_LOOK = 2;
+const GOALIE_INTERCEPT_LOOK = 3.8;
 /** Drive only while the puck will meet the goal line inside this window. */
-const GOALIE_INTERCEPT_DRIVE_T = 1.5;
+const GOALIE_INTERCEPT_DRIVE_T = 3.0;
 const GOALIE_INTERCEPT_DRIVE_MIN = 0.1;
 /** Body center just inside the crease, in front of the goal-line plane. */
 const GOALIE_INTERCEPT_INSIDE = 0.45;
@@ -13036,7 +13036,7 @@ const GOALIE_INTERCEPT_INSIDE = 0.45;
  * Where this loose puck crosses the goalie's goal-line plane.
  * end +1, line = +GOAL_LINE_X. A puck at line − 6 m with vx = +8 meets it in 0.75 s.
  * end −1, line = −GOAL_LINE_X. A puck at line + 6 m with vx = −8 meets it in 0.75 s.
- * z is held inside the crease radius. Null when x-speed is too small or the crossing is outside 0..2 s.
+ * z is held inside the crease radius. Null when x-speed is too small or the crossing is outside 0..3.8 s.
  */
 function goalieLineIntercept(s: Skater): { x: number; z: number; t: number } | null {
   if (s.kind !== "goalie") return null;
@@ -25518,7 +25518,10 @@ function puckVolumeMaxY(s: Skater): number {
 }
 
 function equipmentHits(g: Skater, x: number, y: number, z: number): boolean {
-  if (Math.abs(x - g.x) > 0.62) return false;
+  const end = goalieOwnEnd(g);
+  const creaseDepth = Math.abs(g.x - end * GOAL_LINE_X);
+  const xTol = Math.max(0.62, creaseDepth + 0.18);
+  if (Math.abs(x - g.x) > xTol) return false;
   if (
     Math.abs(x - g.x) < GOALIE_TORSO_HALF_X &&
     Math.abs(z - g.z) < GOALIE_TORSO_HALF_Z &&
@@ -25756,7 +25759,10 @@ function lineTouchAt(g: Skater, xAt: number, yAt: number, zAt: number): LineTouc
   const onStick = goalieStickShot(g, xAt, yAt, zAt);
   const gloveHit = onGloveSave(g, yAt, zAt) && !onStick;
   const onBlocker = !onStick && !gloveHit && blockerShotSave(g, yAt, zAt);
-  const atGoalie = Math.abs(xAt - g.x) <= 0.62;
+  const end = goalieOwnEnd(g);
+  const creaseDepth = Math.abs(g.x - end * GOAL_LINE_X);
+  const xTol = Math.max(0.62, creaseDepth + 0.18);
+  const atGoalie = Math.abs(xAt - g.x) <= xTol;
   if (!(equipmentHits(g, xAt, yAt, zAt) || onStick || (atGoalie && (gloveHit || onBlocker)))) {
     return null;
   }

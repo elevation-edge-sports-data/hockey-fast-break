@@ -6943,6 +6943,12 @@ export function PuckMesh() {
     }
     if (trailLine) {
       const ui = useGame.getState();
+      if (!ui.puckTrailEnabled) {
+        trailLine.visible = false;
+        history.current.length = 0;
+        if (trailLine.geometry) trailLine.geometry.setDrawRange(0, 0);
+        return;
+      }
       if (world.replay || ui.paused) {
         trailLine.visible = false;
         history.current.length = 0;
@@ -7016,7 +7022,13 @@ export function PuckMesh() {
     <>
       <primitive object={trailLine} />
       <group ref={mark}>
-        <mesh geometry={puckRingGeo} material={ringMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} />
+        <mesh
+          geometry={puckRingGeo}
+          material={ringMat}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, 0.03, 0]}
+          renderOrder={2}
+        />
       </group>
       <group ref={ref}>
         <mesh material={puckMat} position={[0, 0, 0]} castShadow>

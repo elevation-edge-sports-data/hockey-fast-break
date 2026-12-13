@@ -887,6 +887,8 @@ function MainMenus() {
 
   const jumbotronEnabled = useGame((s) => s.jumbotronEnabled);
   const setJumbotronEnabled = useGame((s) => s.setJumbotronEnabled);
+  const puckTrailEnabled = useGame((s) => s.puckTrailEnabled);
+  const setPuckTrailEnabled = useGame((s) => s.setPuckTrailEnabled);
   const playing = useGame((s) => s.playing);
   const paused = useGame((s) => s.paused);
   const storeMode = useGame((s) => s.clockMode);
@@ -1366,6 +1368,14 @@ function MainMenus() {
                 onClick={() => setJumbotronEnabled(!jumbotronEnabled)}
               >
                 Jumbotron
+              </button>
+              <button
+                type="button"
+                className={puckTrailEnabled ? "is-on" : ""}
+                aria-pressed={puckTrailEnabled}
+                onClick={() => setPuckTrailEnabled(!puckTrailEnabled)}
+              >
+                Puck trail
               </button>
             </>
           ) : null}
