@@ -76,6 +76,7 @@ import {
 import { clearIceWear, noteSkateWear, type WearClock, type WearSkater } from "./iceWear";
 import { CROWD_PUCK_R, outsideStandFootprint, sweepCrowd } from "./crowd";
 import { kitById } from "./uniforms";
+import { captureCrossfade, prepareCrossfadeRestore, restoreCrossfade, type PoseCrossfade } from "./poseOverrides";
 
 export type SkaterKind = "winger" | "defense" | "goalie";
 export type FaceoffPhase = "hold" | "lower" | "fake" | "drop" | "live";
@@ -29497,6 +29498,11 @@ type ReplayBody = {
   formationSlot?: string;
   /** Named pose inferred while this frame was live. Null is no override. */
   pose?: string | null;
+  /**
+   * Discrete blend in progress when the pose was sampled.
+   * Null when that pose was settled. Absent on older snaps, which hard-cut.
+   */
+  crossfade?: PoseCrossfade | null;
   /** Puck volume that was active for collision tests on this frame. */
   hitbox: ReplayHitbox;
   /**
@@ -29591,6 +29597,8 @@ type ReplaySnap = {
   camBasis: ReplayCamBasis;
   /** Session seed that drove simRand for this frame. */
   seed: number;
+  /** world.time when this frame was recorded. Playback rebases crossfade.start onto the live clock. */
+  simTime: number;
 };
 
 type ReplayBounceEvent = { time: number; wall: string; x: number; z: number };
@@ -30473,6 +30481,7 @@ function playerAiExport(s: Skater): {
 
 function snapBody(s: Skater, index = 0): ReplayBody {
   const pose = replayPoseSample ? replayPoseSample(s, index) : undefined;
+  const crossfade = captureCrossfade(s.id);
   const hitbox = puckPlayerHitbox(s, poseUsedLabel(s, pose));
   return {
     x: s.x,
@@ -30507,6 +30516,7 @@ function snapBody(s: Skater, index = 0): ReplayBody {
     trackZ: s.trackZ,
     trackVz: s.trackVz,
     pose,
+    crossfade,
     hitbox,
     ...playerAiExport(s),
     ...(s.kind === "goalie" ? { goalieDecision: readGoalieDecision(s, pose ?? null) } : {}),
@@ -30767,6 +30777,7 @@ function recordReplay(force = false): void {
     ...(stepActions ? { actions: { ...stepActions } } : {}),
     camBasis: snapCamBasis(),
     seed: simSeedNow(),
+    simTime: world.time,
   };
   replayW = (replayW + 1) % REPLAY_CAP;
   if (replayN < REPLAY_CAP) {
@@ -30883,14 +30894,12 @@ function applyReplaySnap(snap: ReplaySnap): void {
       if (b.trackVz !== undefined) s.trackVz = b.trackVz;
     }
   }
-  if (world.replayKind === "goal") {
-    if (snap.shot) {
-      world.lastShoot = snap.shot.lastShoot;
-      world.lastShooter = snap.shot.lastShooter;
-      world.lastShotKind = snap.shot.lastShotKind;
-      world.lastShotSlap = snap.shot.lastShotSlap;
-      world.lastShotBackhand = snap.shot.lastShotBackhand;
-    }
+  if (snap.shot) {
+    world.lastShoot = snap.shot.lastShoot;
+    world.lastShooter = snap.shot.lastShooter;
+    world.lastShotKind = snap.shot.lastShotKind;
+    world.lastShotSlap = snap.shot.lastShotSlap;
+    world.lastShotBackhand = snap.shot.lastShotBackhand;
   }
   if (world.replay) {
     const poses = new Map<number, string | null>();
@@ -30901,6 +30910,13 @@ function applyReplaySnap(snap: ReplaySnap): void {
       poses.set(world.skaters[i]!.id, b.pose);
     }
     replayPoseById = poses.size ? poses : null;
+    prepareCrossfadeRestore();
+  }
+  const crossN = Math.min(snap.bodies.length, world.skaters.length);
+  for (let i = 0; i < crossN; i++) {
+    const body = snap.bodies[i]!;
+    if (body.crossfade === undefined) continue;
+    restoreCrossfade(world.skaters[i]!.id, body.crossfade, snap.simTime);
   }
   applyRage(snap.rage);
   applyReplayTargets(snap);
@@ -31002,6 +31018,7 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
     bodies: snap.bodies.map((b) => ({
       ...b,
       ...(b.hitbox ? { hitbox: { ...b.hitbox } } : {}),
+      ...(b.crossfade ? { crossfade: { from: b.crossfade.from, to: b.crossfade.to, start: b.crossfade.start } } : {}),
       ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
       ...(b.aiTarget ? { aiTarget: { ...b.aiTarget } } : {}),
       ...(b.aiInterceptPos ? { aiInterceptPos: { ...b.aiInterceptPos } } : {}),
@@ -31041,6 +31058,7 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
     ...(snap.actions ? { actions: { ...snap.actions } } : {}),
     camBasis: { ...snap.camBasis },
     seed: snap.seed,
+    simTime: snap.simTime,
   };
 }
 
@@ -31135,6 +31153,8 @@ export type ReplayFormationSide = {
     number: number;
     /** Named pose sampled while this frame was live. Null is no override. */
     pose?: string | null;
+    /** Discrete blend sampled with the pose. Null when settled. Absent on older downloads. */
+    crossfade?: PoseCrossfade | null;
     /** Stride phase in radians. Absent on snaps recorded before this field. */
     stride?: number;
     /** Goalie pose predicates. Absent on skaters and on older downloads. */
@@ -31187,6 +31207,8 @@ export type ReplayFormationExport = {
   camBasis?: ReplayCamBasis;
   /** Session seed. Present on the first frame of a download. Older files omit it. */
   seed?: number;
+  /** world.time when the frame was recorded. Older files omit it. */
+  simTime?: number;
 };
 
 function recordedRoster(b: ReplayBody, index: number): { side: "home" | "away"; kind: SkaterKind; number: number } {
@@ -31234,6 +31256,13 @@ function formationSide(snap: ReplaySnap): ReplayFormationSide {
         kind: roster.kind,
         number: roster.number,
         ...(b.pose !== undefined ? { pose: b.pose } : {}),
+        ...(b.crossfade !== undefined
+          ? {
+              crossfade: b.crossfade
+                ? { from: b.crossfade.from, to: b.crossfade.to, start: b.crossfade.start }
+                : null,
+            }
+          : {}),
         ...(Number.isFinite(b.stride) ? { stride: b.stride } : {}),
         ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
         hitbox: { ...b.hitbox },
@@ -31414,6 +31443,7 @@ function replayExport(
     ...(original.actions ? { actions: { ...original.actions } } : {}),
     ...(original.camBasis ? { camBasis: { ...original.camBasis } } : {}),
     ...(seed !== undefined ? { seed } : {}),
+    ...(original.simTime !== undefined ? { simTime: original.simTime } : {}),
   };
 }
 
@@ -32417,6 +32447,7 @@ export function beginPauseReplay(): boolean {
     targets: snapTargets(),
     camBasis: snapCamBasis(),
     seed: simSeedNow(),
+    simTime: world.time,
   };
   replayPlay = raw;
   clearReplayRangeMarks();

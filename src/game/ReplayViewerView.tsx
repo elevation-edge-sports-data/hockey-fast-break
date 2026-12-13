@@ -821,7 +821,7 @@ export function ReplayViewerView() {
     lockedRef.current = false;
     if (was && revert && frame && base) {
       restoreFormationFrame(frame, base);
-      applyReplayPose(frame.adjusted.players, frame.adjusted.puck);
+      applyReplayPose(frame.adjusted.players, frame.adjusted.puck, frame.simTime);
       world.userId = controlledSkaterIndex(frame, frame.adjusted.players);
       snapMark(markRef.current);
     }
@@ -848,7 +848,7 @@ export function ReplayViewerView() {
     lockBase.current = structuredClone(frame);
     frameRef.current = frame;
     hist.current = freshFormHist();
-    applyReplayPose(frame.adjusted.players, frame.adjusted.puck);
+    applyReplayPose(frame.adjusted.players, frame.adjusted.puck, frame.simTime);
     world.userId = controlledSkaterIndex(frame, frame.adjusted.players);
     snapMark(markRef.current);
     lockedRef.current = true;

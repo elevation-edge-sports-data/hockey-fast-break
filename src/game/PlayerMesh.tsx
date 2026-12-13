@@ -5774,43 +5774,6 @@ export function PlayerMesh({
       }
       stampPoseOverride(index, s, poseGroups());
     }
-    // The recorded still is already stamped. A replay windup or release plays the
-    // procedural sequence on top so that still cannot freeze the swing.
-    if (
-      world.replay &&
-      !showPreview &&
-      !wristBlocked &&
-      (wind > 0.04 || follow > 0.02) &&
-      (slap || wristKey) &&
-      body.current &&
-      stick.current &&
-      bladeGrp.current &&
-      lArm.current &&
-      rArm.current &&
-      lFore.current &&
-      rFore.current
-    ) {
-      const shotLimbs: ResidualLimbs = {
-        body: body.current,
-        lLeg: lLeg.current,
-        rLeg: rLeg.current,
-        lShin: lShin.current,
-        rShin: rShin.current,
-        lBoot: lBoot.current,
-        rBoot: rBoot.current,
-        lArm: lArm.current,
-        rArm: rArm.current,
-        lFore: lFore.current,
-        rFore: rFore.current,
-        stick: stick.current,
-        blade: bladeGrp.current,
-        layout,
-        torsoPivot,
-        root: g,
-      };
-      if (slap) poseSlapSequence(shotLimbs, slap, "all");
-      else if (wristKey) poseWristSequence(shotLimbs, wristKey, wristKey.open, wristKey.flat, "all");
-    }
     if (body.current) {
       playerShadowCom(body.current, _shadowCom);
       s.comX = _shadowCom.x;

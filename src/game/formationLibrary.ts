@@ -1,5 +1,6 @@
 import type { Actions } from "./input";
 import { lerpAngle } from "./iceMark";
+import { prepareCrossfadeRestore, restoreCrossfade, type PoseCrossfade } from "./poseOverrides";
 import { GOAL_LINE_X, RINK_L } from "./rink";
 import {
   setMountedFormationPoses,
@@ -27,6 +28,10 @@ export type FormationPlayer = {
   number?: number;
   /** Named pose sampled in gameplay. Absent on older downloads, which still infer one. */
   pose?: string | null;
+  /** Discrete blend sampled with the pose. Null when settled. Absent on older downloads. */
+  crossfade?: PoseCrossfade | null;
+  /** world.time captured with this crossfade. Set while sampling a clip. Not stored in the file. */
+  crossfadeAt?: number;
   /** Lateral and longitudinal speed. A zero component is omitted. */
   vx?: number;
   vz?: number;
@@ -66,6 +71,8 @@ export type FormationFrame = {
   camBasis?: ReplayCamBasis;
   /** Session seed. Present on the first frame of a download. Older files omit it. */
   seed?: number;
+  /** world.time when the frame was recorded. Older files omit it. */
+  simTime?: number;
   original: FormationSide;
   adjusted: FormationSide;
 };
@@ -197,6 +204,17 @@ function optionalGoalieDecision(v: unknown): GoalieDecisionSnap | undefined {
   };
 }
 
+/** Missing is allowed. Null is a settled pose. A bad shape is dropped and the pose hard-cuts. */
+function optionalCrossfade(v: unknown): PoseCrossfade | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (!v || typeof v !== "object") return undefined;
+  const c = v as Record<string, unknown>;
+  const start = num(c.start);
+  if (typeof c.from !== "string" || typeof c.to !== "string" || start === null) return undefined;
+  return { from: c.from, to: c.to, start };
+}
+
 /** Missing is allowed. Null is a recorded frame with no named pose. Anything else rejects the player. */
 function optionalPose(v: unknown): string | null | undefined | false {
   if (v === undefined) return undefined;
@@ -231,6 +249,7 @@ function asPlayer(v: unknown): FormationPlayer | null {
   const kind = optionalKind(p.kind);
   const jersey = p.number == null ? undefined : num(p.number);
   const pose = optionalPose(p.pose);
+  const crossfade = optionalCrossfade(p.crossfade);
   const stride = optionalNum(p.stride);
   const vx = optionalVelocity(p.vx);
   const vz = optionalVelocity(p.vz);
@@ -249,6 +268,7 @@ function asPlayer(v: unknown): FormationPlayer | null {
     ...(kind !== undefined ? { kind } : {}),
     ...(jersey !== undefined ? { number: jersey } : {}),
     ...(pose !== undefined ? { pose } : {}),
+    ...(crossfade !== undefined ? { crossfade } : {}),
     ...(stride !== undefined ? { stride } : {}),
     ...(goalieDecision ? { goalieDecision } : {}),
   };
@@ -461,6 +481,7 @@ function asFrame(v: unknown): FormationFrame | null {
   const actions = optionalActions(f.actions);
   const camBasis = optionalCamBasis(f.camBasis);
   const seed = optionalSeed(f.seed);
+  const simTime = optionalNum(f.simTime);
   return {
     frame,
     time,
@@ -470,6 +491,7 @@ function asFrame(v: unknown): FormationFrame | null {
     ...(actions ? { actions } : {}),
     ...(camBasis ? { camBasis } : {}),
     ...(seed !== undefined ? { seed } : {}),
+    ...(simTime !== undefined ? { simTime } : {}),
     original,
     adjusted,
   };
@@ -1176,12 +1198,15 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
   const a = frames[i0]!;
   const b = frames[i1]!;
   const players = a.adjusted.players.map((p) => {
-    const q = b.adjusted.players.find((row) => row.index === p.index) ?? p;
+    const dest = b.adjusted.players.find((row) => row.index === p.index);
+    const q = dest ?? p;
     const side = p.side ?? q.side;
     const kind = p.kind ?? q.kind;
     const number = p.number ?? q.number;
-    const pose =
-      t > 0.5 && q.pose !== undefined ? q.pose : p.pose !== undefined ? p.pose : q.pose;
+    const useDestPose = t > 0.5 && dest != null && q.pose !== undefined;
+    const pose = useDestPose ? q.pose : p.pose !== undefined ? p.pose : q.pose;
+    const crossfade = useDestPose ? q.crossfade : p.crossfade !== undefined ? p.crossfade : q.crossfade;
+    const crossfadeAt = useDestPose ? b.simTime : p.crossfade !== undefined ? a.simTime : b.simTime;
     const stride = replayStride(frames, p, q, pose, u, t);
     const vx = heldVelocity(p.vx, q.vx, t);
     const vz = heldVelocity(p.vz, q.vz, t);
@@ -1197,6 +1222,8 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
       ...(kind ? { kind } : {}),
       ...(number !== undefined ? { number } : {}),
       ...(pose !== undefined ? { pose } : {}),
+      ...(crossfade !== undefined ? { crossfade } : {}),
+      ...(crossfade !== undefined && crossfadeAt !== undefined ? { crossfadeAt } : {}),
       ...(stride !== undefined ? { stride } : {}),
     };
   });
@@ -1250,7 +1277,11 @@ export function controlledSkaterIndex(
 }
 
 /** Move the mounted roster. A recorded side, kind, or number replaces the mounted one. */
-export function applyReplayPose(players: readonly FormationPlayer[], puck: FormationSide["puck"]): void {
+export function applyReplayPose(
+  players: readonly FormationPlayer[],
+  puck: FormationSide["puck"],
+  recordedAt?: number,
+): void {
   for (const player of players) {
     const skater = world.skaters.find((s) => s.id === player.id);
     if (!skater) continue;
@@ -1273,4 +1304,9 @@ export function applyReplayPose(players: readonly FormationPlayer[], puck: Forma
   world.puck.vy = 0;
   world.puck.owner = puck.owner;
   setMountedFormationPoses(players);
+  prepareCrossfadeRestore();
+  for (const player of players) {
+    if (player.crossfade === undefined) continue;
+    restoreCrossfade(player.id, player.crossfade, player.crossfadeAt ?? recordedAt);
+  }
 }

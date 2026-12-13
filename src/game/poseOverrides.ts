@@ -246,9 +246,45 @@ function puckPossessBlend(stride: number): number {
 }
 
 const CROSSFADE_SEC = 0.16;
-type Cross = { from: string; to: string; start: number };
+export type PoseCrossfade = { from: string; to: string; start: number };
+type Cross = PoseCrossfade;
 const crossfade = new Map<number, Cross>();
 const lastName = new Map<number, string>();
+let crossfadeFrame = 0;
+const crossfadeArmed = new Map<number, number>();
+
+/** Copy of the blend in progress for this skater, or null when the pose is settled. */
+export function captureCrossfade(id: number): PoseCrossfade | null {
+  const cf = crossfade.get(id);
+  if (!cf) return null;
+  return { from: cf.from, to: cf.to, start: cf.start };
+}
+
+/** Open a playback frame. Skaters that are not restored this frame hard-cut. */
+export function prepareCrossfadeRestore(): void {
+  crossfadeFrame += 1;
+}
+
+/**
+ * Install a recorded blend, or clear it.
+ * `at` is world.time when the frame was captured. Playback does not rewind
+ * that clock, so the elapsed age is kept and start moves onto world.time now.
+ * A blend leaves lastName on `from`. Clearing removes lastName so the next
+ * stamp does not start a new blend.
+ */
+export function restoreCrossfade(id: number, cf: PoseCrossfade | null, at?: number): void {
+  crossfadeArmed.set(id, crossfadeFrame);
+  if (cf == null) {
+    crossfade.delete(id);
+    lastName.delete(id);
+    return;
+  }
+  const age =
+    at !== undefined && Number.isFinite(at) && Number.isFinite(cf.start) ? Math.max(0, at - cf.start) : null;
+  const start = age === null ? cf.start : world.time - age;
+  crossfade.set(id, { from: cf.from, to: cf.to, start });
+  lastName.set(id, cf.from);
+}
 
 function isContinuousStride(name: string): boolean {
   return name === "strideLeft" || name === "strideRight";
@@ -369,11 +405,19 @@ export function stampPoseOverride(index: number, s: Skater, groups: Partial<Reco
     return ok;
   }
 
-  // General crossfade on named-pose change. Skipped in replay so the recorded
-  // pose string is authoritative and does not depend on the in-memory Maps.
-  // A downloaded frame also skips it: world.replay stays false and world.time
-  // does not advance, so the blend would never reach the discrete pose.
-  if (!world.replay && mountedFormationPose(s.id) === undefined) {
+  // Pause replay shows the saved follow pose. The carry crossfade would keep writing the previous pose.
+  if (world.replayKind === "pause" && (name === "wristFollow" || name === "slapFollow" || name === "backhandFollow" || name === "snapFollow")) {
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
+    if (!live[name]) return applyPoseJoints(s.kind === "goalie" ? "goalieUpright" : "ready", groups);
+    return applyPoseJoints(name, groups);
+  }
+
+  // Discrete pose change. Live play starts the 0.16s blend. Replay runs the
+  // same blend after restoreCrossfade. A frame that did not record one
+  // hard-cuts and leaves the maps alone.
+  const playback = world.replay || mountedFormationPose(s.id) !== undefined;
+  if (!playback || crossfadeArmed.get(s.id) === crossfadeFrame) {
     const prev = lastName.get(s.id);
     if (prev && prev !== name && !world.poseHold) {
       let cf = crossfade.get(s.id);
@@ -387,10 +431,10 @@ export function stampPoseOverride(index: number, s: Skater, groups: Partial<Reco
       }
       crossfade.delete(s.id);
     }
+    lastName.set(s.id, name);
+    crossfade.delete(s.id);
   }
 
-  lastName.set(s.id, name);
-  crossfade.delete(s.id);
   if (!live[name]) {
     return applyPoseJoints(s.kind === "goalie" ? "goalieUpright" : "ready", groups);
   }

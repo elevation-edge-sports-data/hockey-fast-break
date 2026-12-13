@@ -104,6 +104,7 @@ const PLAYER_BASE = ["hitbox", "id", "index", "kind", "number", "side", "x", "ya
 const PLAYER_EXTRA = [
   "goalieDecision",
   "pose",
+  "crossfade",
   "stride",
   "vx",
   "vz",
@@ -229,6 +230,7 @@ test("marks export the inclusive span and leave the scrubber free", () => {
         "camBasis",
         "frame",
         "original",
+        "simTime",
         "time",
         "userId",
         "oneTimerArmed",
