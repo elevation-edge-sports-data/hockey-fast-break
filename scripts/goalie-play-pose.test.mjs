@@ -46,7 +46,6 @@ const rink = await server.ssrLoadModule("/src/game/rink.ts");
 const { GOALIE_STICK_LEN, GOALIE_Z, GOALIE_SOCKET_X, GOALIE_SOCKET_Y, poseGoaliePlay, poseGoalieZLimbs } = stance;
 const {
   defendDir,
-  deflectIronIn,
   faceYaw,
   goalieButterflyPose,
   goaliePokeCheckPose,
@@ -62,7 +61,6 @@ const {
   markReplayRange,
   exportReplayRange,
   ironDefensePose,
-  ironWasWatched,
   planBlockerRebound,
   planLowStickRebound,
   resetWorld,
@@ -1134,12 +1132,12 @@ test("a long shot at the crossbar leaves idle and plays the save", () => {
     }
     assert.equal(pose, "goalieUpright", `end ${end} center bar pose`);
     assert.equal(leftIdle, true, `end ${end} stayed idle`);
-    assert.equal(challenged, true, `end ${end} watched from the crease`);
+    assert.equal(challenged, true, `end ${end} did not leave the crease`);
     assert.equal(stillSaving, true, `end ${end} dropped the save before the puck arrived`);
   }
 });
 
-test("a shot clearly over the bar can still be watched", () => {
+test("a shot clearly over the bar draws no seal", () => {
   for (const end of [1, -1]) {
     const mouth = end * GOAL_LINE_X;
     const x = mouth - end * RELEASE;
@@ -1197,25 +1195,6 @@ test("a long shot at the post still slides off the crease", () => {
       assert.equal(slid, true, `end ${end} post ${zSign} did not slide`);
     }
   }
-});
-
-test("a goalie standing off the iron is watching", () => {
-  live();
-  const end = defendDir("home");
-  const g = goalie("home");
-  const mouth = end * GOAL_LINE_X;
-  g.x = mouth - end * 0.9;
-  g.z = 0;
-  g.lean = 0.08;
-  g.dive = 0;
-  g.tumble = 0;
-  g.struck = 0;
-  const zBar = (GOAL_W / 2) * 0.8;
-  assert.equal(ironWasWatched(end, "bar", zBar), true);
-  g.x = mouth - end * 0.62;
-  g.z = Math.max(-(GOAL_W / 2 - 0.2), Math.min(GOAL_W / 2 - 0.2, zBar));
-  g.lean = 0.26;
-  assert.equal(ironWasWatched(end, "bar", zBar), false);
 });
 
 test("a long blocker save is placed and a zone one is not", () => {
@@ -1332,15 +1311,6 @@ test("a low shot on the goalie stick does not pop up in front", () => {
   }
   assert.ok(saw > 0, "the stick never played the low shot");
   assert.equal(popped, 0);
-});
-
-test("a passive iron watch can deflect in", () => {
-  assert.equal(deflectIronIn(true, "out", 0.1), "in");
-  assert.equal(deflectIronIn(true, "back", 0.2), "in");
-  assert.equal(deflectIronIn(true, "lodge", 0.37), "in");
-  assert.equal(deflectIronIn(true, "out", 0.5), "out");
-  assert.equal(deflectIronIn(true, "in", 0.1), "in");
-  assert.equal(deflectIronIn(false, "out", 0.1), "out");
 });
 
 test("diving stick save needs a real shot the goalie cannot play in front", () => {

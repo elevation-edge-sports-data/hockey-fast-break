@@ -12410,9 +12410,11 @@ function skateGoalieBack(s: Skater, dt: number): void {
 
 /**
  * Cage post sweep in bouncePuckCage. About a pipe width: a center inside this
- * of the post is iron. Anything wider is a miss the goalie may watch.
+ * of the post is iron. A wider miss is not a contact. A near miss still seals.
  */
 const POST_HIT_R = 0.11;
+/** Past the pipe or the bar by this much, the path is a clear miss and draws no seal. */
+const IRON_DING_MARGIN = 0.28;
 
 type PostContact = { zPost: number; y: number };
 
@@ -12514,13 +12516,18 @@ function findPostContact(side: 1 | -1): PostContact | null {
   return null;
 }
 
+/** Home seal speed. Away is a tenth slower and still reaches the anchor. */
+function ironSlideRate(s: Skater): number {
+  return s.side === "home" ? 7.2 : 7.1;
+}
+
 /** Butterfly or slide onto the post. Does not stop because the puck will ding. */
 function slideGoalieToPost(s: Skater, zPost: number, dt: number): void {
   const spot = postSaveAnchor(s, zPost);
   const dx = spot.x - s.x;
   const dz = spot.z - s.z;
   const dist = Math.hypot(dx, dz);
-  const rate = s.side === "home" ? 7.2 : 6.4;
+  const rate = ironSlideRate(s);
   const step = Math.min(dist, rate * dt);
   if (dist > 1e-5) {
     s.x += (dx / dist) * step;
@@ -12562,7 +12569,7 @@ function barSaveAnchor(g: Skater, zBar: number): { x: number; z: number } {
 
 /**
  * Shot path that meets the crossbar.
- * A clear miss over the bar returns null, so the goalie may keep watching.
+ * A path already clear of the bar returns null. A near miss still seals.
  * Same step as findPostContact and stepPuck. A post is not this sweep.
  */
 function barContact(side: 1 | -1): BarContact | null {
@@ -12649,7 +12656,7 @@ function slideGoalieToBar(s: Skater, zBar: number, dt: number): void {
   const dx = spot.x - s.x;
   const dz = spot.z - s.z;
   const dist = Math.hypot(dx, dz);
-  const rate = s.side === "home" ? 7.2 : 6.4;
+  const rate = ironSlideRate(s);
   const step = Math.min(dist, rate * dt);
   if (dist > 1e-5) {
     s.x += (dx / dist) * step;
@@ -12665,6 +12672,19 @@ function slideGoalieToBar(s: Skater, zBar: number, dt: number): void {
   collideSkater(s);
   const rest = faceYaw(s.side);
   s.yaw = turnToward(s.yaw, -Math.sin(rest), -Math.cos(rest), 6, dt);
+}
+
+/** Post or bar seal for either goalie. A clear miss returns false and leaves him alone. */
+function sealIronThreat(s: Skater, dt: number): boolean {
+  if (s.kind !== "goalie") return false;
+  if (s.stun > 0.04 || s.struck > 0.18 || s.tumble !== 0) return false;
+  const ironPlay = ironThreat(goalieOwnEnd(s));
+  if (!ironPlay) return false;
+  s.dive = 0;
+  goalieDiveSave.delete(s.id);
+  if (ironPlay.kind === "post") slideGoalieToPost(s, ironPlay.z, dt);
+  else slideGoalieToBar(s, ironPlay.z, dt);
+  return true;
 }
 
 /** Up-ice aim for a CPU goalie who is not using the camera stick. */
@@ -13055,34 +13075,47 @@ function goalieLineIntercept(s: Skater): { x: number; z: number; t: number } | n
 }
 
 /**
- * Near post for a CPU goalie on a shot released outside the posts.
- * The side is the release, then the puck, so a cross-crease flight does not flip him
- * onto the far post as the puck crosses center. Slot shots stay on the crease intercept.
+ * Goal-line crossing z for this goalie's net, not clamped into the crease.
+ * Null when the puck is not coming at the line inside the intercept window.
+ * end +1 meets +GOAL_LINE_X. end −1 meets −GOAL_LINE_X.
  */
-function cpuShotNearPost(s: Skater): number | null {
-  if (s.kind !== "goalie" || s.id === world.userId) return null;
+function shotMouthCrossZ(s: Skater): number | null {
+  const puck = world.puck;
+  if (Math.abs(puck.vx) < 0.1) return null;
+  const end = goalieOwnEnd(s);
+  const line = end * GOAL_LINE_X;
+  if ((puck.x - line) * end > 0) return null;
+  const t = (line - puck.x) / puck.vx;
+  if (t < 0 || t > GOALIE_INTERCEPT_LOOK) return null;
+  return puck.z + puck.vz * t;
+}
+
+/**
+ * Post seal for either goalie only when the shot is missing wide.
+ * The crossing has to sit clearly outside the posts, and the iron slide must
+ * not be about to play it. A shot that can meet the net or the iron returns
+ * null so that slide, or the shot track, can take it.
+ */
+function shotWidePost(s: Skater): number | null {
+  if (s.kind !== "goalie") return null;
   if (!goalieShotSave(s)) return null;
-  const wide = GOAL_W / 2;
-  const side =
-    Math.abs(shotReleaseZ) >= wide
-      ? Math.sign(shotReleaseZ)
-      : Math.abs(world.puck.z) >= wide
-        ? Math.sign(world.puck.z)
-        : 0;
-  if (side === 0) return null;
-  return side * (GOAL_W / 2);
+  if (ironThreat(goalieOwnEnd(s))) return null;
+  const cross = shotMouthCrossZ(s);
+  const clear = GOAL_W / 2 + 0.35;
+  if (cross === null || Math.abs(cross) <= clear) return null;
+  return Math.sign(cross) * (GOAL_W / 2);
 }
 
 /**
  * Skate target for a loose puck that meets the crease soon.
  * x is a small step inside the crease so the body is not planted on the goal line.
  * The goal-line clamp in integrateSkater still stops a step that would cross behind it.
- * An angled shot does not use this. Chasing the goal-line crossing is the far post,
- * and the mid pose that goes with it leaves him passive.
+ * A shot in flight does not use this. Iron plays the iron slide. A shot that can
+ * meet the net uses the shot track. A clear miss, with no iron slide, seals the post.
  */
 function goalieInterceptDrive(s: Skater): { x: number; z: number } | null {
   if (world.puck.owner !== null) return null;
-  if (cpuShotNearPost(s) !== null) return null;
+  if (goalieShotSave(s) || shotWidePost(s) !== null) return null;
   const hit = goalieLineIntercept(s);
   if (!hit || hit.t < GOALIE_INTERCEPT_DRIVE_MIN || hit.t > GOALIE_INTERCEPT_DRIVE_T) return null;
   if (Math.abs(hit.z) > CREASE_R) return null;
@@ -13112,7 +13145,15 @@ function thinkGoalie(s: Skater, dt: number): void {
     keepInBowl(s);
     return;
   }
-  if (s.dive > 0 && !goalieInterceptDrive(s) && cpuShotNearPost(s) === null) {
+  // A shot that can meet the net or the iron is not a coast. The post seal
+  // and the loose-puck intercept still take over below when they own the play.
+  if (
+    s.dive > 0 &&
+    !goalieShotSave(s) &&
+    !goalieInterceptDrive(s) &&
+    shotWidePost(s) === null &&
+    !ironThreat(goalieOwnEnd(s))
+  ) {
     const sp = Math.hypot(s.vx, s.vz);
     const dx = sp > 0.2 ? s.vx / sp : 0;
     const dz = sp > 0.2 ? s.vz / sp : 0;
@@ -13163,7 +13204,9 @@ function thinkGoalie(s: Skater, dt: number): void {
     return;
   }
 
-  const nearPost = cpuShotNearPost(s);
+  if (sealIronThreat(s, dt)) return;
+
+  const nearPost = shotWidePost(s);
   if (nearPost !== null) {
     s.dive = 0;
     goalieDiveSave.delete(s.id);
@@ -13177,6 +13220,13 @@ function thinkGoalie(s: Skater, dt: number): void {
     goalieDiveSave.delete(s.id);
     skateGoalieTo(s, intercept.x, intercept.z, dt);
     return;
+  }
+
+  // Clear misses already returned on the post seal. Any other shot drops the
+  // dive so the iron slide or the shot track can move him.
+  if (goalieShotSave(s)) {
+    s.dive = 0;
+    goalieDiveSave.delete(s.id);
   }
 
   if (puck.owner !== s.id && goalieCreasePokeThreat(s)) s.poke = Math.max(s.poke, 0.52);
@@ -13253,13 +13303,6 @@ function thinkGoalie(s: Skater, dt: number): void {
     return;
   }
 
-  const ironPlay = ironThreat(goalieOwnEnd(s));
-  if (ironPlay) {
-    if (ironPlay.kind === "post") slideGoalieToPost(s, ironPlay.z, dt);
-    else slideGoalieToBar(s, ironPlay.z, dt);
-    return;
-  }
-
   if (s.id !== world.userId && puck.owner !== s.id) {
     const rail = boardRailMeet(s);
     if (rail) {
@@ -13315,25 +13358,24 @@ function thinkGoalie(s: Skater, dt: number): void {
   const shotAtMe = !holder && Math.hypot(puck.vx, puck.vz) > 5.5 && puck.vx * defendDir(s.side) > 5;
   if (shotAtMe && !far) {
     const ttm = Math.max(0.02, (mouth - puck.x) / (puck.vx || 1));
-    let look = Math.min(home ? 0.35 : 0.1, ttm);
-    if (home) {
-      const toBody = (s.x - puck.x) / (puck.vx || 1);
-      look = Math.min(look, Math.max(0.02, toBody));
-    }
-    tz = puck.z + puck.vz * look;
+    // Full time to the mouth, from this frame's puck. A deflection or a
+    // velocity change moves the crossing on the next step. The follow rate
+    // below is what limits the slide.
+    tz = puck.z + puck.vz * ttm;
     if (s.id !== world.userId && shotWasDeflected()) tz += deflectTrackBias();
     tz = Math.max(-zMax, Math.min(zMax, tz));
-    if (home) {
-      s.trackZ = tz;
-      s.trackVz = 0;
-      const step = Math.max(-6.2 * dt, Math.min(6.2 * dt, tz - s.z));
-      s.z += step;
-    } else {
-      s.trackZ += (tz - s.trackZ) * Math.min(1, 2.1 * dt);
-      s.trackVz = 0;
-      s.z += (s.trackZ - s.z) * Math.min(1, 2.6 * dt);
-      s.z = Math.max(-zMax, Math.min(zMax, s.z));
-    }
+    // Pre-shot z follow is 10/s home and 14/s away, on a damped trackZ.
+    // A released shot uses that follow scaled up. trackVz stays 0 so the
+    // slide does not ring, and z still steps. The 6.2 m/s floor keeps a
+    // short correction from dying in the exponential tail.
+    s.trackZ = tz;
+    s.trackVz = 0;
+    const err = s.trackZ - s.z;
+    const follow = (home ? 10 : 14) * 1.2;
+    const lerpStep = err * Math.min(1, follow * dt);
+    const capStep = Math.max(-6.2 * dt, Math.min(6.2 * dt, err));
+    s.z += Math.abs(capStep) > Math.abs(lerpStep) ? capStep : lerpStep;
+    if (s.id !== world.userId) s.z = Math.max(-zMax, Math.min(zMax, s.z));
   } else if (dekeOnMe) {
     tz = puck.z + puck.vz * (home ? 0.08 : 0.06);
   } else if (attackOnMe && holder) {
@@ -14190,16 +14232,91 @@ function launchedIron(side: 1 | -1): IronThreat | null {
   return { kind: "bar", z: aimed.z, y: GOAL_H };
 }
 
-/** Crossbar or post this shot will meet. A clear miss stays null so the goalie can watch it. */
+/**
+ * Goal-line sample for a path that misses the tight pipe sweep but can still ding.
+ * A crossing already outside the posts or the bar by IRON_DING_MARGIN stays null.
+ */
+function nearIronThreat(side: 1 | -1): IronThreat | null {
+  const puck = world.puck;
+  if (puck.owner !== null || world.whistle || world.stoppage || world.goalBank) return null;
+  if (!shotAtThisNet(side) || puck.vx * side < 4.5) return null;
+  const mouth = side * GOAL_LINE_X;
+  const along0 = (mouth - puck.x) * side;
+  if (along0 < -0.25 || along0 > 48) return null;
+  let x = puck.x;
+  let y = puck.y;
+  let z = puck.z;
+  let vx = puck.vx;
+  let vy = puck.vy;
+  let vz = puck.vz;
+  const dt = 1 / 60;
+  const steps = Math.min(150, Math.ceil(along0 / Math.max(3, puck.vx * side) / dt) + 8);
+  const soft = world.reboundSoft;
+  let crossY = 0;
+  let crossZ = 0;
+  let crossed = false;
+  for (let i = 0; i < steps; i++) {
+    const px = x;
+    const py = y;
+    const pz = z;
+    x += vx * dt;
+    z += vz * dt;
+    y += vy * dt;
+    vy -= 12 * dt;
+    if (y <= PUCK_Y) {
+      y = PUCK_Y;
+      if (soft) {
+        if (vy < 0) vy *= -0.06;
+        if (Math.abs(vy) < 0.55) vy = 0;
+        vx *= 0.62;
+        vz *= 0.62;
+      } else {
+        if (vy < 0) vy *= -0.28;
+        if (Math.abs(vy) < 0.4) vy = 0;
+      }
+    }
+    const damp = Math.exp((soft ? -1.85 : -puckDrag()) * dt);
+    vx *= damp;
+    vz *= damp;
+    if ((px - mouth) * side <= 0 && (x - mouth) * side >= 0) {
+      const span = x - px || 1;
+      const u = (mouth - px) / span;
+      crossY = py + (y - py) * u;
+      crossZ = pz + (z - pz) * u;
+      crossed = true;
+      break;
+    }
+    if ((px - mouth) * side < 0.2 && (x - mouth) * side > 0.28) break;
+    if (Math.hypot(vx, vz) < 2.2) break;
+  }
+  if (!crossed) return null;
+  const hw = GOAL_W / 2;
+  const postReach = POST_HIT_R + IRON_DING_MARGIN;
+  const barReach = CROSSBAR_R + PUCK_R + 0.16;
+  const fromPost = Math.abs(Math.abs(crossZ) - hw);
+  if (fromPost <= postReach && crossY >= -0.02 && crossY <= GOAL_H + barReach) {
+    return {
+      kind: "post",
+      z: (Math.sign(crossZ) || 1) * hw,
+      y: Math.max(0, Math.min(GOAL_H, crossY)),
+    };
+  }
+  if (Math.abs(crossZ) <= hw + 0.08 && Math.abs(crossY - GOAL_H) <= barReach) {
+    return { kind: "bar", z: Math.max(-hw, Math.min(hw, crossZ)), y: GOAL_H };
+  }
+  return null;
+}
+
+/** Post or bar this shot can meet. A path already clear of the iron stays null. */
 function ironThreat(side: 1 | -1): IronThreat | null {
   const post = postContact(side);
   if (post) return { kind: "post", z: post.zPost, y: post.y };
   const bar = barContact(side);
   if (bar) return { kind: "bar", z: bar.z, y: GOAL_H };
-  return launchedIron(side);
+  const aimed = launchedIron(side);
+  if (aimed) return aimed;
+  return nearIronThreat(side);
 }
-
-const IRON_WATCH_IN = 0.38;
 
 function pickIronPose(s: Skater, threat: IronThreat): string {
   const blockerDir = attackDir(s.side) > 0 ? 1 : -1;
@@ -14233,27 +14350,6 @@ export function ironDefensePose(s: Skater): string | null {
   const pose = pickIronPose(s, threat);
   ironPoseLatch.set(s.id, { shoot: world.lastShoot, pose });
   return pose;
-}
-
-function ironAnchor(g: Skater, kind: "post" | "bar", zHit: number): { x: number; z: number } {
-  if (kind === "bar") return barSaveAnchor(g, zHit);
-  return postSaveAnchor(g, (Math.sign(zHit) || 1) * (GOAL_W / 2));
-}
-
-/** Standing still off the iron. A slide or a goalie already on the anchor is a play, not a watch. */
-export function ironWasWatched(side: 1 | -1, kind: "post" | "bar", zHit: number): boolean {
-  const g = defendingGoalie(side);
-  if (!g || g.tumble !== 0 || g.struck > 0.45 || g.dive > 0.04) return false;
-  const spot = ironAnchor(g, kind, zHit);
-  if (Math.hypot(g.x - spot.x, g.z - spot.z) <= 0.42) return false;
-  if (g.lean > 0.2) return false;
-  return true;
-}
-
-/** A passive watch sometimes comes off the iron and in. An attempt keeps the normal fate. */
-export function deflectIronIn(watched: boolean, fate: IronFate, roll: number): IronFate {
-  if (watched && fate !== "in" && roll < IRON_WATCH_IN) return "in";
-  return fate;
 }
 
 /**
@@ -21059,6 +21155,8 @@ function pokeCheck(user: Skater): void {
     failShootoutGoaliePoke(user);
     if (world.time < stickLooseUntil && (user.id !== world.userId || user.id === stickLooseFrom))
       return;
+    const bladeSnap = stickBlade(user);
+    if (segmentHitsCage(puck.x, puck.z, bladeSnap.x, bladeSnap.z)) return;
     notePuckCollision(user, puck.y, true, bladeHit ? BLADE_POKE_MAX_Y : LOOSE_BODY_MAX_Y, "xz_distance");
     noteUserPossession(user.id);
     puck.owner = user.id;
@@ -23640,7 +23738,9 @@ function applyShotIron(
     settleFarPostBar(puck, side, zHit, cap);
     return;
   }
-  const fate = deflectIronIn(ironWasWatched(side, kind, zHit), rollIronFate(kind, zHit, yHit), simRand());
+  // The seal is the slide. A late, short, or wrong-side attempt still meets
+  // the iron and keeps this roll. Standing still does not pick another fate.
+  const fate = rollIronFate(kind, zHit, yHit);
   if (useGame.getState().clockMode === "drill") {
     ironResolved = fate === "back" || fate === "out" ? fate : "in";
     noteDrillPipe();
@@ -23825,6 +23925,12 @@ function markDrillNetTouch(
 }
 
 /**
+ * Puck centers at or below this still meet the bottom iron. The pipe itself
+ * is shorter; the band is what stops a low release from slipping under it.
+ */
+const BASE_IRON_Y = GOAL_WHITE_R * 2 + PUCK_R + 0.18;
+
+/**
  * Depth of the solid shell at this height. On the ice the boundary is the
  * bottom pipe, which sits on the y=0 ellipse, so a puck cannot slide under it.
  */
@@ -23927,7 +24033,9 @@ function holdOffShell(
     zz = Math.max(-(hw - 0.03), Math.min(hw - 0.03, zz));
   } else {
     const yClamped = Math.max(0, Math.min(y, GOAL_H));
-    const ySurf = yClamped <= GOAL_WHITE_R * 2 + PUCK_R ? 0 : yClamped;
+    // Low releases stand off the ice-level base. The inset twine at this
+    // height sits in front of that pipe, so a stand-off there is already inside.
+    const ySurf = yClamped <= BASE_IRON_Y ? 0 : yClamped;
     const back = cageDepthAt(zz, ySurf);
     if (back > 0.05 && along < back + 0.08) along = back + 0.1;
   }
@@ -23958,6 +24066,99 @@ function holdOffShell(
   }
 }
 
+function alongPastLimit(side: 1 | -1, x: number, y: number, z: number): boolean {
+  const along = (x - side * GOAL_LINE_X) * side;
+  const lim = shellAlongLimit(z, y);
+  return lim > 0.03 && along > lim;
+}
+
+/**
+ * Straight rear base pipe: depth GOAL_D, on the ice, between the corner joins.
+ * Only a segment that starts behind the pipe. A mouth shot reaches this line
+ * from inside and must stay free to score.
+ */
+function rearBasePipeStrike(
+  a0: number,
+  y0: number,
+  z0: number,
+  a1: number,
+  y1: number,
+  z1: number,
+): { a: number; z: number; na: number; nz: number } | null {
+  if (y0 > BASE_IRON_Y && y1 > BASE_IRON_Y) return null;
+  if (a0 <= GOAL_D || a1 >= a0) return null;
+  const da = a1 - a0;
+  if (!(da < -1e-8)) return null;
+  const zHalf = (GOAL_W / 2) * (26 / 36);
+  const rad = GOAL_WHITE_R + PUCK_R;
+  const dz = z1 - z0;
+  const dy = y1 - y0;
+  const tPlane = (GOAL_D - a0) / da;
+  if (tPlane >= 0 && tPlane <= 1) {
+    const z = z0 + dz * tPlane;
+    const y = y0 + dy * tPlane;
+    if (Math.abs(z) <= zHalf + rad && y <= BASE_IRON_Y) {
+      return { a: GOAL_D, z: Math.max(-zHalf, Math.min(zHalf, z)), na: 1, nz: 0 };
+    }
+  }
+  let best = Infinity;
+  let bestT = 0;
+  let bestZ = 0;
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    const a = a0 + da * t;
+    const z = z0 + dz * t;
+    const zz = Math.max(-zHalf, Math.min(zHalf, z));
+    const dist = Math.hypot(a - GOAL_D, z - zz);
+    if (dist < best) {
+      best = dist;
+      bestT = t;
+      bestZ = zz;
+    }
+  }
+  if (best > rad) return null;
+  if (y0 + dy * bestT > BASE_IRON_Y) return null;
+  return { a: GOAL_D, z: bestZ, na: 1, nz: 0 };
+}
+
+/** Behind the cage at low height: rebound off the base pipe, not the inset twine. */
+function sealLowBehind(
+  puck: Puck,
+  side: 1 | -1,
+  prevX: number,
+  prevZ: number,
+  x: number,
+  y: number,
+  z: number,
+  soft: boolean,
+): void {
+  const mouth = side * GOAL_LINE_X;
+  const a0 = (prevX - mouth) * side;
+  const a1 = (x - mouth) * side;
+  const strike = cageBaseStrike(a0, prevZ, a1, z);
+  if (strike) {
+    reboundCageBase(puck, side, strike);
+    return;
+  }
+  const pipe = rearBasePipeStrike(a0, y, prevZ, a1, y, z);
+  if (pipe) {
+    reboundCageBase(puck, side, pipe);
+    return;
+  }
+  const prevDepth = cageDepthAt(prevZ, 0);
+  if (prevDepth > 0.05 && a0 > prevDepth - 0.02) {
+    const depth = cageDepthAt(z, 0);
+    reboundCageBase(puck, side, {
+      a: depth > 0.05 ? depth : prevDepth,
+      z: depth > 0.05 ? z : prevZ,
+      na: 1,
+      nz: 0,
+    });
+    return;
+  }
+  holdOffShell(puck, side, false, x, y, z, soft, false);
+}
+
 /** Stop a segment that changes sides of the twine. Sampling catches lateral slips the old depth test missed. */
 function sealCageShell(
   puck: Puck,
@@ -23971,6 +24172,8 @@ function sealCageShell(
   const steps = Math.max(1, Math.min(36, Math.ceil(dist / 0.035)));
   const mouth = side * GOAL_LINE_X;
   let prev = cageZone(side, prevX, prevY, prevZ);
+  let originBehind =
+    prev === "behind" || (prevY <= GOAL_H + 0.04 && alongPastLimit(side, prevX, prevY, prevZ));
   let px = prevX;
   let py = prevY;
   let pz = prevZ;
@@ -23980,6 +24183,15 @@ function sealCageShell(
     const y = prevY + (puck.y - prevY) * t;
     const z = prevZ + (puck.z - prevZ) * t;
     const next = cageZone(side, x, y, z);
+    // A low behind→in seals even when a coarse sample skipped the shell edge.
+    // Once the segment has been in front, a later "in" is the open mouth.
+    const prevPast = prev === "behind" || (py <= GOAL_H + 0.04 && alongPastLimit(side, px, py, pz));
+    const lowIron = y <= BASE_IRON_Y || py <= BASE_IRON_Y;
+    // Roof and mouth entries stay on the old crossing. This only closes the back iron.
+    if (lowIron && next === "in" && prev !== "front" && prev !== "over" && (originBehind || prevPast)) {
+      sealLowBehind(puck, side, prevX, prevZ, x, y, z, soft);
+      return true;
+    }
     if (shellCrossing(prev, next)) {
       const fromInside = prev === "in" || prev === "front";
       holdOffShell(puck, side, fromInside, x, y, z, soft, prev === "over" || next === "over");
@@ -24015,6 +24227,8 @@ function sealCageShell(
         return true;
       }
     }
+    if (next === "front" || next === "over") originBehind = false;
+    else if (next === "behind" || (y <= GOAL_H + 0.04 && alongPastLimit(side, x, y, z))) originBehind = true;
     prev = next;
     px = x;
     py = y;
@@ -24149,10 +24363,11 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
       }
     }
 
-    const onIce = puck.y <= GOAL_WHITE_R * 2 + PUCK_R + 0.04 && prevY <= GOAL_WHITE_R * 2 + PUCK_R + 0.08;
-    const baseStrike = onIce
-      ? cageBaseStrike((prevX - mouth) * side, prevZ, (puck.x - mouth) * side, puck.z)
-      : null;
+    const onIce = puck.y <= BASE_IRON_Y || prevY <= BASE_IRON_Y;
+    const a0 = (prevX - mouth) * side;
+    const a1 = (puck.x - mouth) * side;
+    let baseStrike = onIce ? cageBaseStrike(a0, prevZ, a1, puck.z) : null;
+    if (!baseStrike && onIce) baseStrike = rearBasePipeStrike(a0, prevY, prevZ, a1, puck.y, puck.z);
     if (baseStrike) {
       reboundCageBase(puck, side, baseStrike);
       shellSealed = true;
@@ -26450,6 +26665,7 @@ function grantFlightCarry(s: Skater): void {
   if (shootoutBlocksPuckPlay()) return;
   const blade = stickBlade(s);
   const puck = world.puck;
+  if (segmentHitsCage(puck.x, puck.z, blade.x, blade.z)) return;
   noteUserPossession(s.id);
   puck.owner = s.id;
   puck.x = blade.x;
@@ -27670,6 +27886,7 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
     const nearBody = feetWin || stickWin || boardBody;
     const claimD = nearBody ? Math.min(bladeD, Math.hypot(s.x - puck.x, s.z - puck.z)) : bladeD;
     if (claimD > snapCap) return;
+    if (segmentHitsCage(puck.x, puck.z, blade.x, blade.z)) return;
     noteUserPossession(best);
     puck.owner = best;
     puck.x = blade.x;
@@ -27910,17 +28127,19 @@ function stepWhistlePuck(dt: number): void {
       claimD = dist;
     }
     if (claim) {
-      notePuckCollision(claim, puck.y, true, 0.38, "xz_distance");
       const blade = stickBlade(claim);
-      noteUserPossession(claim.id);
-      puck.owner = claim.id;
-      puck.x = blade.x;
-      puck.z = blade.z;
-      puck.y = PUCK_Y;
-      puck.vx = claim.vx;
-      puck.vz = claim.vz;
-      puck.vy = 0;
-      return;
+      if (!segmentHitsCage(puck.x, puck.z, blade.x, blade.z)) {
+        notePuckCollision(claim, puck.y, true, 0.38, "xz_distance");
+        noteUserPossession(claim.id);
+        puck.owner = claim.id;
+        puck.x = blade.x;
+        puck.z = blade.z;
+        puck.y = PUCK_Y;
+        puck.vx = claim.vx;
+        puck.vz = claim.vz;
+        puck.vy = 0;
+        return;
+      }
     }
   }
   for (const s of world.skaters) {
@@ -36274,7 +36493,9 @@ function stepPlay(dt: number, act: Actions): void {
   else goalieLooseSkate.delete(user.id);
   const awayHomeKeeper = awayShootoutHomeGoalie(user);
   const seriesOver = shootoutWinnerDecided();
-  if (homeGoalieIdleCrease(user, act) && !seriesOver) {
+  if (userGoalie && !seriesOver && sealIronThreat(user, dt)) {
+    // The slide owns this frame for a home or away user goalie.
+  } else if (homeGoalieIdleCrease(user, act) && !seriesOver) {
     thinkGoalie(user, dt);
   } else if (userDiving) {
     goalieCircleChase.delete(user.id);
