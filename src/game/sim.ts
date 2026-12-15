@@ -33,13 +33,35 @@ import {
   RINK_W,
   benchSeatOuterX,
 } from "./rink";
-import { BUTTERFLY_STANCE_DROP, GOALIE_CORNER_Y0, GOALIE_STICK_LEN, GOALIE_Z, goalieRaisedHandCovers } from "./goalieStance";
+import {
+  BUTTERFLY_STANCE_DROP,
+  GOALIE_CORNER_Y0,
+  GOALIE_STICK_LEN,
+  GOALIE_Z,
+  goalieRaisedHandCovers,
+} from "./goalieStance";
 import { readActions, setInjectedKeys, windowHasInputFocus, type Actions } from "./input";
-import { beginSimSession, clearSimSeed, setSimRandom, setSimSeed, simRand, simSeedNow } from "./rng";
+import {
+  beginSimSession,
+  clearSimSeed,
+  setSimRandom,
+  setSimSeed,
+  simRand,
+  simSeedNow,
+} from "./rng";
 
 export { clearSimSeed, setSimRandom, setSimSeed, simSeedNow };
 import { clampIceMark, cycleMarkLock } from "./iceMark";
-import { burstCarryLocal, dekePuckLocal, neutralCarryBlend, possessCarryLocal, skaterKnobLocal, skaterPlateLocal, skillCarryLocal, SKATER_STICK_LEN } from "./stickSide";
+import {
+  burstCarryLocal,
+  dekePuckLocal,
+  neutralCarryBlend,
+  possessCarryLocal,
+  skaterKnobLocal,
+  skaterPlateLocal,
+  skillCarryLocal,
+  SKATER_STICK_LEN,
+} from "./stickSide";
 import {
   CHAOS_CAP,
   GAME_CLOCK_DISPLAY_MINUTES,
@@ -76,10 +98,19 @@ import {
 import { clearIceWear, noteSkateWear, type WearClock, type WearSkater } from "./iceWear";
 import { CROWD_PUCK_R, outsideStandFootprint, sweepCrowd } from "./crowd";
 import { kitById } from "./uniforms";
-import { captureCrossfade, prepareCrossfadeRestore, restoreCrossfade, syncPoseCrossfade, type PoseCrossfade } from "./poseOverrides";
+import {
+  captureCrossfade,
+  prepareCrossfadeRestore,
+  restoreCrossfade,
+  syncPoseCrossfade,
+  type PoseCrossfade,
+} from "./poseOverrides";
+import { goaliePartShapeBounds, goaliePartShapeHits, type GoaliePartShape } from "./goalieParts";
 
 export type SkaterKind = "winger" | "defense" | "goalie";
 export type FaceoffPhase = "hold" | "lower" | "fake" | "drop" | "live";
+
+export type { GoaliePartShape } from "./goalieParts";
 
 export type Skater = {
   id: number;
@@ -125,6 +156,8 @@ export type Skater = {
   /** Ice projection of the hip, the same point as the player ring. */
   comX: number;
   comZ: number;
+  /** Posed goalie prisms. Absent on skaters and until the live mesh has been sampled. */
+  goaliePartShapes?: GoaliePartShape[];
 };
 
 export type Puck = {
@@ -483,6 +516,10 @@ const FROZEN_SETTLE_S = 1.5;
 const FROZEN_DELAY_S = 1.25;
 /** Horizontal speed still treated as sitting on the shelf. */
 const FROZEN_VH = 0.5;
+/** Loose puck slower than this can draw a frozen-puck whistle. */
+const PUCK_FROZEN_VH = 0.15;
+/** How long that slow stretch must last, with no owner, before the whistle. */
+const PUCK_FROZEN_S = 2.0;
 /** Pass, shot, or saucer held during the first COVER_HOLD seconds adds this long to release. */
 const GOALIE_RELEASE_EXTRA = 2.0;
 const GOALIE_HOLD = 0.5;
@@ -1132,15 +1169,15 @@ function parkFaceoffWingers(skaters: Skater[], homeDot: number, awayDot: number)
     ds.filter((s) => s.id !== skip)
       .sort((a, b) => a.id - b.id)
       .forEach((s, i, left) => {
-      // laneZ puts the lower id on -z. Away attacks +x, so that is already their left.
-      // Home attacks the other way, and leftWingSign flips only that pair.
-      const zOff = laneZ(Math.max(1, left.length), i, 3.4) * leftWingSign(attackDir(side));
-      s.x = ox + sign * (FACEOFF_R + 1.05);
-      s.z = oz + zOff;
-      s.vx = 0;
-      s.vz = 0;
-      s.yaw = faceYaw(side);
-    });
+        // laneZ puts the lower id on -z. Away attacks +x, so that is already their left.
+        // Home attacks the other way, and leftWingSign flips only that pair.
+        const zOff = laneZ(Math.max(1, left.length), i, 3.4) * leftWingSign(attackDir(side));
+        s.x = ox + sign * (FACEOFF_R + 1.05);
+        s.z = oz + zOff;
+        s.vx = 0;
+        s.vz = 0;
+        s.yaw = faceYaw(side);
+      });
   }
 }
 
@@ -1827,6 +1864,8 @@ let meshRestY = 0;
 let meshRestShelf = false;
 /** How long the loose puck has been sitting on a cage roof. */
 let shelfSettleT = 0;
+/** How long a loose puck has stayed under PUCK_FROZEN_VH. */
+let puckStillT = 0;
 /** Net that last rang, and when. Compact butterfly holds in that end for a short window. */
 let ironStanceEnd: 1 | -1 | 0 = 0;
 let ironStanceT = -20;
@@ -1912,7 +1951,9 @@ export function startCpuDrillWatchFromUrl(): string | null {
   const raw = q.get("cpuDrill");
   if (raw !== "4" && raw !== "8" && raw !== "12" && raw !== "16") return null;
   const spotKey = q.get("cpuDrillSpot") ?? "dot";
-  const spot = CPU_DRILL_WATCH_SPOTS[spotKey as keyof typeof CPU_DRILL_WATCH_SPOTS] ?? CPU_DRILL_WATCH_SPOTS.dot;
+  const spot =
+    CPU_DRILL_WATCH_SPOTS[spotKey as keyof typeof CPU_DRILL_WATCH_SPOTS] ??
+    CPU_DRILL_WATCH_SPOTS.dot;
   const ui = useGame.getState();
   ui.setClockMode("drill");
   ui.setDrillTargets(Number(raw) as 4 | 8 | 12 | 16);
@@ -1942,7 +1983,12 @@ export function startCpuDrillWatchFromUrl(): string | null {
 export function startCpuScrimmageWatchFromUrl(): string | null {
   if (typeof window === "undefined") return null;
   const q = new URLSearchParams(window.location.search);
-  if (q.get("cpuDrill") === "4" || q.get("cpuDrill") === "8" || q.get("cpuDrill") === "12" || q.get("cpuDrill") === "16") {
+  if (
+    q.get("cpuDrill") === "4" ||
+    q.get("cpuDrill") === "8" ||
+    q.get("cpuDrill") === "12" ||
+    q.get("cpuDrill") === "16"
+  ) {
     return null;
   }
   const raw = q.get("cpuScrimmage");
@@ -2267,7 +2313,15 @@ function spawnDrillGhost(p: Puck, strike = false): void {
 }
 
 /** Knocked board piece. `awayFromNet` is +1 or -1 toward center ice. */
-function spawnLooseTarget(x: number, y: number, z: number, awayFromNet: number, w: number, h: number, pts: number): void {
+function spawnLooseTarget(
+  x: number,
+  y: number,
+  z: number,
+  awayFromNet: number,
+  w: number,
+  h: number,
+  pts: number,
+): void {
   const kick = 3.4 + simRand() * 2.1;
   world.drillCards.push({
     x,
@@ -2665,7 +2719,8 @@ function scrimmageWinner(
 }
 
 /** Winner of the round that just ended. Applied on the next fresh reset, not during the banner. */
-let scrimmageBump: { winner: "home" | "away"; home: DrillTargets; away: DrillTargets } | null = null;
+let scrimmageBump: { winner: "home" | "away"; home: DrillTargets; away: DrillTargets } | null =
+  null;
 
 function nextScrimmageCount(n: DrillTargets): DrillTargets {
   if (n === 4) return 8;
@@ -2919,6 +2974,7 @@ export function resetWorld(opts?: { keepScore?: boolean; keepReplay?: boolean })
   if (!opts?.keepScore) beginSimSession();
   periodEndUserPlay = false;
   shelfSettleT = 0;
+  puckStillT = 0;
   if (!opts?.keepScore) disarmCpuKitCycle();
   world.poseHold = false;
   world.namedPose = null;
@@ -3094,8 +3150,16 @@ function cageBodySamples(s: Skater): { x: number; z: number; r: number }[] {
     const fwd = Math.max(0, boardBodyRadius(s) - BOARD_BODY_CLEAR - limb);
     pts.push({ x: s.x + fx * fwd, z: s.z + fz * fwd, r: limb });
     pts.push({ x: s.x + fx * fwd * 0.5, z: s.z + fz * fwd * 0.5, r: limb });
-    pts.push({ x: s.x + fx * fwd * 0.65 + rx * 0.28, z: s.z + fz * fwd * 0.65 + rz * 0.28, r: limb });
-    pts.push({ x: s.x + fx * fwd * 0.65 - rx * 0.28, z: s.z + fz * fwd * 0.65 - rz * 0.28, r: limb });
+    pts.push({
+      x: s.x + fx * fwd * 0.65 + rx * 0.28,
+      z: s.z + fz * fwd * 0.65 + rz * 0.28,
+      r: limb,
+    });
+    pts.push({
+      x: s.x + fx * fwd * 0.65 - rx * 0.28,
+      z: s.z + fz * fwd * 0.65 - rz * 0.28,
+      r: limb,
+    });
     pts.push({ x: s.x + rx * 0.28, z: s.z + rz * 0.28, r: 0.22 });
     pts.push({ x: s.x - rx * 0.28, z: s.z - rz * 0.28, r: 0.22 });
     pts.push({ x: s.x - fx * 0.55, z: s.z - fz * 0.55, r: 0.2 });
@@ -3203,7 +3267,10 @@ function avoidCageSteer(s: Skater, ux: number, uz: number): { ux: number; uz: nu
     tz = side * Math.max(clear, NET_SUPPORT_LAT);
   }
   let ice = onIce(tx, tz, s.radius);
-  if (segmentHitsCage(s.x, s.z, ice.tx, ice.tz) || resolveCage(ice.tx, ice.tz, s.radius, true).hit) {
+  if (
+    segmentHitsCage(s.x, s.z, ice.tx, ice.tz) ||
+    resolveCage(ice.tx, ice.tz, s.radius, true).hit
+  ) {
     ice = onIce(s.x, side * Math.max(clear + 0.4, Math.abs(s.z)), s.radius);
   }
   const dx = ice.tx - s.x;
@@ -3291,8 +3358,10 @@ function posedBoardReach(name: string | null): number | undefined {
   if (!name) return undefined;
   // Live play blends the first pose into the second. The radius has to cover both.
   if (name === "rage1") return Math.max(BOARD_BODY_REACH.rage1 ?? 0, BOARD_BODY_REACH.rage2 ?? 0);
-  if (name === "goalieRage1") return Math.max(BOARD_BODY_REACH.goalieRage1 ?? 0, BOARD_BODY_REACH.goalieRage2 ?? 0);
-  if (name === "puckPossess1") return Math.max(BOARD_BODY_REACH.puckPossess1 ?? 0, BOARD_BODY_REACH.puckPossess2 ?? 0);
+  if (name === "goalieRage1")
+    return Math.max(BOARD_BODY_REACH.goalieRage1 ?? 0, BOARD_BODY_REACH.goalieRage2 ?? 0);
+  if (name === "puckPossess1")
+    return Math.max(BOARD_BODY_REACH.puckPossess1 ?? 0, BOARD_BODY_REACH.puckPossess2 ?? 0);
   return BOARD_BODY_REACH[name];
 }
 
@@ -3441,7 +3510,11 @@ function armFaceoffBackSkate(): void {
   faceoffBackSwingAt = Infinity;
   if (simRand() > FACEOFF_BACK_P) return;
   const cpu = world.skaters.filter(
-    (s) => s.id !== world.userId && s.kind !== "goalie" && s.id !== world.homeDot && s.id !== world.awayDot,
+    (s) =>
+      s.id !== world.userId &&
+      s.kind !== "goalie" &&
+      s.id !== world.homeDot &&
+      s.id !== world.awayDot,
   );
   const defs = cpu.filter((s) => s.kind === "defense");
   const pool = defs.length > 0 ? defs : cpu;
@@ -3499,14 +3572,21 @@ function refreshCpuBackskate(s: Skater): void {
     return;
   }
   const holder = world.puck.owner !== null ? world.skaters[world.puck.owner] : null;
-  s.backskate = !!holder && holder.side !== s.side && holder.kind !== "goalie" && cpuBetweenCarrier(s, holder);
+  s.backskate =
+    !!holder && holder.side !== s.side && holder.kind !== "goalie" && cpuBetweenCarrier(s, holder);
 }
 
 /**
  * Loose puck running up to a skater who would skate past it.
  * Returns the pace to ease toward, or null when this is not a reception.
  */
-function incomingPuckPace(s: Skater, wx: number, wz: number, mag: number, burst: boolean): number | null {
+function incomingPuckPace(
+  s: Skater,
+  wx: number,
+  wz: number,
+  mag: number,
+  burst: boolean,
+): number | null {
   if (periodEndLive()) return null;
   if (burst || s.kind === "goalie") return null;
   if (s.dive > 0.04 || s.stun > 0.08 || s.windup > 0.04 || s.follow > 0.02) return null;
@@ -3790,8 +3870,13 @@ function integrateSkater(
     const user = s.id === world.userId;
     const turnMul = user ? 1.22 : 0.55;
     const turnSpd = 0.8 + Math.min(1, speed / 7);
-    if (!stance && s.kind !== "goalie") s.yaw = turnToward(s.yaw, dx, dz, TURN * turnMul * turnSpd, dt);
-    const a = stats.accel * (skatingBurst ? 1.35 : 1) * mag * (catchPace !== null && !boardSprint ? 0.7 : 1);
+    if (!stance && s.kind !== "goalie")
+      s.yaw = turnToward(s.yaw, dx, dz, TURN * turnMul * turnSpd, dt);
+    const a =
+      stats.accel *
+      (skatingBurst ? 1.35 : 1) *
+      mag *
+      (catchPace !== null && !boardSprint ? 0.7 : 1);
     appliedAccel = a;
     s.vx += dx * a * dt;
     s.vz += dz * a * dt;
@@ -4273,8 +4358,7 @@ function updateCoverPose(dt: number): void {
     const moving = Math.hypot(s.vx, s.vz) > 1.5;
     const scoredOn = world.whistle === "goal" && !!world.goalSide && s.side !== world.goalSide;
     const coverZone = goalieDefendZone(s.side, puck.x);
-    const freezeHold =
-      coverZone && holding && !moving && (s.side === "home" || crash <= 2.15);
+    const freezeHold = coverZone && holding && !moving && (s.side === "home" || crash <= 2.15);
     const nearLoose =
       coverZone &&
       !scoredOn &&
@@ -4528,16 +4612,9 @@ function shotStacked(
 }
 
 /** Either spot lies on the other's lane to the net. The depth test is not symmetric. */
-function lanesShare(
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  attack: number,
-): boolean {
+function lanesShare(ax: number, az: number, bx: number, bz: number, attack: number): boolean {
   return (
-    shotStacked(ax, az, { x: bx, z: bz }, attack) ||
-    shotStacked(bx, bz, { x: ax, z: az }, attack)
+    shotStacked(ax, az, { x: bx, z: bz }, attack) || shotStacked(bx, bz, { x: ax, z: az }, attack)
   );
 }
 
@@ -4799,8 +4876,7 @@ function spreadHomeWing(s: Skater, tx: number, tz: number): { tx: number; tz: nu
         continue;
       }
       const onCarrierLane = shotStacked(x, z, p, attack);
-      const shared =
-        onCarrierLane || (!p.carrier && shotStacked(p.x, p.z, { x, z }, attack));
+      const shared = onCarrierLane || (!p.carrier && shotStacked(p.x, p.z, { x, z }, attack));
       if (shared) {
         const dirZ = Math.abs(z - p.z) < 0.08 ? bias : Math.sign(z - p.z) || bias;
         let nz = clampZ(z + dirZ * 2.6);
@@ -5200,7 +5276,9 @@ function supportSpot(
     pick = keepSupportInside(s, boxed.tx, boxed.tz);
   }
   const spreadPick = spreadHomeWing(s, pick.tx, pick.tz);
-  let use = supportLegal(s, pivot, attack, spreadPick.tx, spreadPick.tz, holderId) ? spreadPick : pick;
+  let use = supportLegal(s, pivot, attack, spreadPick.tx, spreadPick.tz, holderId)
+    ? spreadPick
+    : pick;
   if (holderId === world.userId && userCarrying()) {
     const pushed = pushOffCarrierZ(use.tx, use.tz, pivot.x, pivot.z, 6.3);
     use = clampSupportBox(pushed.tx, pushed.tz, attack);
@@ -5460,7 +5538,8 @@ function cpuCleanerMate(from: Skater, mate: Skater): Skater | null {
   let best: Skater | null = null;
   let bestScore = cpuTargetRank(from, mate) - penalty;
   for (const m of teammatesOf(from)) {
-    if (m.id === mate.id || m.stun > 0.2 || m.struck > 0.35 || m.dive > 0 || m.tumble !== 0) continue;
+    if (m.id === mate.id || m.stun > 0.2 || m.struck > 0.35 || m.dive > 0 || m.tumble !== 0)
+      continue;
     if (passTraffic(from.x, from.z, m.x, m.z, from.side) > 0) continue;
     const dist = Math.hypot(m.x - from.x, m.z - from.z);
     if (dist < 2.6 || dist > 26) continue;
@@ -5493,7 +5572,8 @@ function oddManOneTimerMate(s: Skater, attack: number): Skater | null {
     if (md < 3.4 || md > 17.6) continue;
     const lateral = Math.abs(m.z - s.z);
     if (lateral < 1.5 && (m.x - s.x) * attack < 1.2) continue;
-    if (laneBlocked(s.x, s.z, m.x, m.z, s.side) || passTraffic(s.x, s.z, m.x, m.z, s.side) > 0) continue;
+    if (laneBlocked(s.x, s.z, m.x, m.z, s.side) || passTraffic(s.x, s.z, m.x, m.z, s.side) > 0)
+      continue;
     const score = cpuTargetRank(s, m) + lateral * 0.03;
     if (score > bestScore) {
       bestScore = score;
@@ -5528,7 +5608,12 @@ function oddManComing(s: Skater, attack: number): Skater | null {
  * Alone on the goalie. Skate in on an angle, play the existing deke (stick sweep
  * plus the goalie pull), then finish. Do not fire from the high slot.
  */
-function steerBreakawayDeke(s: Skater, attack: number, mouth: number, distMouth: number): CarrierWish {
+function steerBreakawayDeke(
+  s: Skater,
+  attack: number,
+  mouth: number,
+  distMouth: number,
+): CarrierWish {
   let rec = cpuDekeAt.get(s.id);
   const fresh = !rec || world.time - rec.t > 2.6;
   if (fresh && s.deke <= 0.02 && distMouth < 13.5 && distMouth > 2) {
@@ -5563,11 +5648,7 @@ function cpuCarrierShotOpen(s: Skater, distMouth: number): boolean {
   if (distMouth >= 11.5 || distMouth <= 1.15 || Math.abs(s.z) >= 6.2) return false;
   const idle = userIdle() && s.side === "away";
   const pressure = nearestFoe(s).d;
-  return (
-    distMouth < (idle ? 10.4 : 8.2) ||
-    pressure < (idle ? 4.4 : 3.4) ||
-    Math.abs(s.z) < 3.2
-  );
+  return distMouth < (idle ? 10.4 : 8.2) || pressure < (idle ? 4.4 : 3.4) || Math.abs(s.z) < 3.2;
 }
 
 /**
@@ -5575,7 +5656,12 @@ function cpuCarrierShotOpen(s: Skater, distMouth: number): boolean {
  * A solo breakaway dekes. Anything else, including a defender in the rush, returns null
  * so the existing shot, pass, and skate stay as they are.
  */
-function thinkCpuRush(s: Skater, attack: number, mouth: number, distMouth: number): CarrierWish | null {
+function thinkCpuRush(
+  s: Skater,
+  attack: number,
+  mouth: number,
+  distMouth: number,
+): CarrierWish | null {
   if (!opposingGoalie(s.side)) {
     cpuOtLook.delete(s.id);
     return null;
@@ -5652,7 +5738,8 @@ function cpuBetterLookMate(s: Skater, attack: number): Skater | null {
     if (depth < 2.2 || depth > 18 || Math.abs(m.z) > 10) continue;
     const md = Math.hypot(m.x - s.x, m.z - s.z);
     if (md < 3.2 || md > 18) continue;
-    if (laneBlocked(s.x, s.z, m.x, m.z, s.side) || passTraffic(s.x, s.z, m.x, m.z, s.side) > 0) continue;
+    if (laneBlocked(s.x, s.z, m.x, m.z, s.side) || passTraffic(s.x, s.z, m.x, m.z, s.side) > 0)
+      continue;
     const score = cpuLook(m, attack);
     if (score > bestScore) {
       bestScore = score;
@@ -6115,7 +6202,8 @@ function userOzBoardPass(): 1 | -1 | 0 {
   const spd = Math.hypot(world.puck.vx, world.puck.vz);
   if (spd < 3.5) return 0;
   if (Math.abs(world.puck.vx) < Math.abs(world.puck.vz) * 1.15) return 0;
-  const zLine = Math.abs(world.puck.z) >= Math.abs(world.lastPassZ) ? world.puck.z : world.lastPassZ;
+  const zLine =
+    Math.abs(world.puck.z) >= Math.abs(world.lastPassZ) ? world.puck.z : world.lastPassZ;
   if (Math.abs(zLine) < RINK_W / 2 - 7.5) return 0;
   return zLine >= 0 ? 1 : -1;
 }
@@ -6354,7 +6442,9 @@ function interceptPlanScore(s: Skater, tx: number, tz: number): number {
   const spd = Math.hypot(s.vx, s.vz);
   const align = spd > 1.4 ? (s.vx * dx + s.vz * dz) / (spd * dist) : 0.25;
   const off = body.perp * (align > 0.55 ? 0.28 : 0.9);
-  return flight.perp * 2.5 + off + Math.max(0, -flight.along) * 1.6 + (1 - align) * 4.4 + dist * 0.035;
+  return (
+    flight.perp * 2.5 + off + Math.max(0, -flight.along) * 1.6 + (1 - align) * 4.4 + dist * 0.035
+  );
 }
 
 function interceptBypassed(s: Skater): boolean {
@@ -6606,7 +6696,8 @@ function oneTimerMeetId(): number {
     let best = -1;
     let bestScore = -Infinity;
     for (const s of world.skaters) {
-      if (s.side !== passer.side || s.id === passer.id || s.kind !== "winger" || !cpuCanChase(s)) continue;
+      if (s.side !== passer.side || s.id === passer.id || s.kind !== "winger" || !cpuCanChase(s))
+        continue;
       if (nearestFoe(s).d < 2.6) continue;
       const classic = ontoPassPuck(s);
       const meet = oneTimerMeetLive(s, false) ? classic : armedOneTimerPoint(s);
@@ -6847,7 +6938,8 @@ function flightLooseChaser(side: "home" | "away"): number {
     if (s.side !== side || s.kind === "goalie" || s.id === world.userId) continue;
     if (!cpuCanChase(s)) continue;
     const flight = passFlightLine(s.x, s.z);
-    if (flight.spd < 2.4 || flight.along <= -2.6 || flight.along >= 14 || flight.perp > 3.8) continue;
+    if (flight.spd < 2.4 || flight.along <= -2.6 || flight.along >= 14 || flight.perp > 3.8)
+      continue;
     const score =
       flight.perp * 1.6 + Math.max(0, flight.along) * 0.28 + Math.max(0, -flight.along) * 1.8;
     if (
@@ -6880,8 +6972,12 @@ function claimLooseEnd(side: "home" | "away"): number {
     let score = d;
     if (s.kind === "defense") score -= 3.2;
     if (goalside > -1.2 && goalside < 8) score -= 1.4;
-    if (Math.abs(puck.z) > 0.45 && s.kind === "defense" && puck.z * defenseLaneSign(s) < 0) score += 5;
-    if (score < bestScore - 0.001 || (Math.abs(score - bestScore) <= 0.001 && (best < 0 || s.id < best))) {
+    if (Math.abs(puck.z) > 0.45 && s.kind === "defense" && puck.z * defenseLaneSign(s) < 0)
+      score += 5;
+    if (
+      score < bestScore - 0.001 ||
+      (Math.abs(score - bestScore) <= 0.001 && (best < 0 || s.id < best))
+    ) {
       bestScore = score;
       best = s.id;
     }
@@ -7085,18 +7181,19 @@ function dLedRushSpot(s: Skater): DLedSpot | null {
     const mates = world.skaters
       .filter(
         (p) =>
-          p.side === s.side &&
-          p.kind === "defense" &&
-          p.id !== holder.id &&
-          p.id !== world.userId,
+          p.side === s.side && p.kind === "defense" && p.id !== holder.id && p.id !== world.userId,
       )
       .sort((a, b) => a.id - b.id);
-    const i = Math.max(0, mates.findIndex((p) => p.id === s.id));
+    const i = Math.max(
+      0,
+      mates.findIndex((p) => p.id === s.id),
+    );
     return trailerSpot(attack, i);
   }
   if (s.kind !== "winger") return null;
   const carrierSide = defenseLaneSign(holder);
-  if (forwardRole(s) === "center") return { ...supportCoord("hashNet", attack, carrierSide), drive: false };
+  if (forwardRole(s) === "center")
+    return { ...supportCoord("hashNet", attack, carrierSide), drive: false };
   if (forwardRole(s) === "bumper") return { ...bumperHighSpot(attack, s), drive: false };
   if (wingRoleSign(s) === carrierSide) return safetySpot(holder, attack);
   return oppositeWingSpot(s, holder, attack);
@@ -7394,7 +7491,8 @@ function partnerCoversNet(s: Skater, attack: number): boolean {
 
 /** User rush already through the join window, still carrying speed. One forward crashes. */
 function userFastBreak(holder: Skater | null): boolean {
-  if (!holder || holder.id !== world.userId || holder.side !== "home" || holder.kind === "goalie") return false;
+  if (!holder || holder.id !== world.userId || holder.side !== "home" || holder.kind === "goalie")
+    return false;
   if (world.faceoff || world.stoppage || world.whistle) return false;
   const attack = attackDir("home");
   const edge = BLUE_X + BLUE_LINE_W * 0.5;
@@ -7440,7 +7538,11 @@ function userInOffensiveZone(holder: Skater | null): boolean {
  * Who the four-corner plan is built around. Home stays on the user-carry gate.
  * CPU keeps the same shape on their rush, and during a pass between the points.
  */
-function ozFormationAnchor(s: Skater, holder: Skater | null, ourPassFlight: boolean): Skater | null {
+function ozFormationAnchor(
+  s: Skater,
+  holder: Skater | null,
+  ourPassFlight: boolean,
+): Skater | null {
   if (s.side === "home") return holder && userInOffensiveZone(holder) ? holder : null;
   if (holder && holder.side === "away" && carrierInOffensiveZone(holder)) return holder;
   if (holder || !ourPassFlight || world.lastPasser === null) return null;
@@ -7546,7 +7648,10 @@ function defenseHalfSign(s: Skater): number {
   const mates = world.skaters
     .filter((p) => p.side === s.side && p.kind === "defense")
     .sort((a, b) => a.id - b.id);
-  const i = Math.max(0, mates.findIndex((p) => p.id === s.id));
+  const i = Math.max(
+    0,
+    mates.findIndex((p) => p.id === s.id),
+  );
   const left = leftWingSign(attackDir(s.side));
   return i % 2 === 0 ? left : -left;
 }
@@ -7840,7 +7945,8 @@ function applyBlueBoardPoint(holder: Skater, plan: Map<number, { tx: number; tz:
     spacedFrom(tx, tz, taken);
 
   for (const d of world.skaters) {
-    if (d.side !== side || d.kind !== "defense" || d.id === holder.id || d.id === world.userId) continue;
+    if (d.side !== side || d.kind !== "defense" || d.id === holder.id || d.id === world.userId)
+      continue;
     const half = defenseHalfSign(d);
     if (half * strong > 0) continue;
     const tx = blueInsideX(attack, 1.08);
@@ -7980,7 +8086,9 @@ function slotSideSigns(holder: Skater, wing: Skater | undefined): { center: numb
  */
 function wingSlotSupportSpot(holder: Skater, mate: Skater): { tx: number; tz: number } | null {
   if (!wingSlotCarry(holder) || mate.id === holder.id || mate.kind !== "winger") return null;
-  const mates = forwardSlots(holder.side).filter((p) => p.id !== holder.id && p.id !== world.userId);
+  const mates = forwardSlots(holder.side).filter(
+    (p) => p.id !== holder.id && p.id !== world.userId,
+  );
   const center = mates.find((p) => forwardRole(p) === "center");
   const wing = mates.find((p) => forwardRole(p) !== "center");
   const role = mate.id === center?.id ? "center" : mate.id === wing?.id ? "wing" : null;
@@ -8051,7 +8159,9 @@ function userCornerPlan(holder: Skater): Map<number, { tx: number; tz: number }>
   const crash = side === "home" ? userNetCrasherId(holder) : -1;
   const screens = new Set(ozScreens(holder));
   const defs = world.skaters
-    .filter((p) => p.side === side && p.kind === "defense" && p.id !== holder.id && p.id !== world.userId)
+    .filter(
+      (p) => p.side === side && p.kind === "defense" && p.id !== holder.id && p.id !== world.userId,
+    )
     .sort((a, b) => a.id - b.id);
   defs.forEach((d) => {
     const half = defenseLaneSign(d);
@@ -8333,7 +8443,12 @@ function oppIncoming(side: "home" | "away"): Skater | null {
  * Both defensemen sit past the deepest forward, in front of the goal line.
  * The old home forward gaps (7.4 and 9.6) were deeper than the defense gaps (2.45 and 4.65).
  */
-function defendStackAlong(side: "home" | "away", holder: Skater, kind: SkaterKind, index: number): number {
+function defendStackAlong(
+  side: "home" | "away",
+  holder: Skater,
+  kind: SkaterKind,
+  index: number,
+): number {
   const carrierA = holder.x * defendDir(side);
   const netCap = GOAL_LINE_X - 2.6;
   const forwardGaps = [1.35, 2.55, 3.85];
@@ -8352,7 +8467,10 @@ function defendStackSpot(s: Skater, holder: Skater): { tx: number; tz: number } 
   const mates = world.skaters
     .filter((p) => p.side === s.side && p.kind === s.kind)
     .sort((a, b) => a.id - b.id);
-  const index = Math.max(0, mates.findIndex((p) => p.id === s.id));
+  const index = Math.max(
+    0,
+    mates.findIndex((p) => p.id === s.id),
+  );
   const own = defendDir(s.side);
   if (s.kind === "winger" && forwardRole(s) === "bumper") {
     const sign = wingRoleSign(s) || bumperSideSign(attackDir(s.side), s);
@@ -8407,7 +8525,13 @@ let boardCutZ = 0;
 let boardFrame = Number.NaN;
 
 function boardCutLive(s: Skater): boolean {
-  return s.id === boardCutId && world.time < boardCutUntil && !world.faceoff && !world.stoppage && !world.whistle;
+  return (
+    s.id === boardCutId &&
+    world.time < boardCutUntil &&
+    !world.faceoff &&
+    !world.stoppage &&
+    !world.whistle
+  );
 }
 
 function boardIntercept(holder: Skater): { tx: number; tz: number } {
@@ -8641,7 +8765,10 @@ function halfWallDefenseSpot(d: Skater, depthX: number): { tx: number; tz: numbe
   const mates = world.skaters
     .filter((p) => p.side === d.side && p.kind === "defense")
     .sort((a, b) => a.id - b.id);
-  const i = Math.max(0, mates.findIndex((p) => p.id === d.id));
+  const i = Math.max(
+    0,
+    mates.findIndex((p) => p.id === d.id),
+  );
   const left = skaterLeftSign(d.side);
   const sign = i % 2 === 0 ? left : -left;
   const lat = i % 2 === 0 ? HALF_D_LAT.left : HALF_D_LAT.right;
@@ -8652,11 +8779,7 @@ function halfWallDefenseSpot(d: Skater, depthX: number): { tx: number; tz: numbe
  * High-danger side of the carrier. The old lane station is only the
  * direction. The winger follows that line in instead of stopping on it.
  */
-function halfWallForecheck(
-  s: Skater,
-  holder: Skater,
-  own: number,
-): { tx: number; tz: number } {
+function halfWallForecheck(s: Skater, holder: Skater, own: number): { tx: number; tz: number } {
   const role = forwardRoleOf(forwardSlots(s.side), s);
   if (role === "bumper") {
     const sign = bumperSideSign(attackDir(s.side), s);
@@ -8667,7 +8790,10 @@ function halfWallForecheck(
   const lx = own * off.x;
   const lz = wall * off.z;
   const len = Math.hypot(lx, lz) || 1;
-  return clampIceSpot(holder.x + (lx / len) * HALF_WALL_REACH, holder.z + (lz / len) * HALF_WALL_REACH);
+  return clampIceSpot(
+    holder.x + (lx / len) * HALF_WALL_REACH,
+    holder.z + (lz / len) * HALF_WALL_REACH,
+  );
 }
 
 /** Keep the center between the third skater and HALF_WALL_SEP further up ice. */
@@ -8697,12 +8823,19 @@ function wallBreakoutPlan(): WallPlan | null {
     if (role === "bumper") {
       spots.set(w.id, bumperHighSpot(attackDir(holder.side), w));
     } else {
-      const seg = role === "center" ? HALF_RANGE.c : role === "left" ? HALF_RANGE.lw : HALF_RANGE.rw;
+      const seg =
+        role === "center" ? HALF_RANGE.c : role === "left" ? HALF_RANGE.lw : HALF_RANGE.rw;
       spots.set(w.id, rangeAim(w, halfIce(own, seg.a), halfIce(own, seg.b)));
     }
   }
   for (const d of world.skaters) {
-    if (d.side !== holder.side || d.kind !== "defense" || d.id === holder.id || d.id === world.userId) continue;
+    if (
+      d.side !== holder.side ||
+      d.kind !== "defense" ||
+      d.id === holder.id ||
+      d.id === world.userId
+    )
+      continue;
     const seg = HALF_RANGE.partner;
     spots.set(d.id, rangeAim(d, halfMirror(own, mirror, seg.a), halfMirror(own, mirror, seg.b)));
   }
@@ -8754,7 +8887,8 @@ function centerDefenseReceive(): Skater | null {
     if (world.lastPassTo === null) return null;
     recv = world.skaters[world.lastPassTo];
   }
-  if (!recv || recv.side !== passer.side || recv.kind !== "winger" || recv.id === passer.id) return null;
+  if (!recv || recv.side !== passer.side || recv.kind !== "winger" || recv.id === passer.id)
+    return null;
   const attack = attackDir(recv.side);
   if (recv.x * attack <= BLUE_X + BLUE_LINE_W * 0.5 - 0.05) return null;
   const depth = ozDepth(recv.x, attack);
@@ -8940,7 +9074,11 @@ function deepBreakoutPlan(): Map<number, { tx: number; tz: number }> | null {
   };
   const partner = world.skaters
     .filter(
-      (p) => p.side === holder.side && p.kind === "defense" && p.id !== holder.id && p.id !== world.userId,
+      (p) =>
+        p.side === holder.side &&
+        p.kind === "defense" &&
+        p.id !== holder.id &&
+        p.id !== world.userId,
     )
     .sort((a, b) => a.id - b.id)[0];
   if (partner) put(partner.id, DEEP_BREAKOUT.partner);
@@ -9040,7 +9178,10 @@ function ownDotSideSign(d: Skater): number {
   const mates = world.skaters
     .filter((p) => p.side === d.side && p.kind === "defense")
     .sort((a, b) => a.id - b.id);
-  const i = Math.max(0, mates.findIndex((p) => p.id === d.id));
+  const i = Math.max(
+    0,
+    mates.findIndex((p) => p.id === d.id),
+  );
   const left = wingLeftSign(attackDir(d.side));
   return i % 2 === 0 ? left : -left;
 }
@@ -9058,7 +9199,12 @@ function ownDotBreakoutPlan(): Map<number, { tx: number; tz: number }> | null {
   const spots = new Map<number, { tx: number; tz: number }>();
   const worldOf = (spot: { x: number; z: number }) => ({ tx: own * spot.x, tz: own * spot.z });
   for (const d of world.skaters) {
-    if (d.side !== holder.side || d.kind !== "defense" || d.id === holder.id || d.id === world.userId) {
+    if (
+      d.side !== holder.side ||
+      d.kind !== "defense" ||
+      d.id === holder.id ||
+      d.id === world.userId
+    ) {
       continue;
     }
     spots.set(d.id, clampIceSpot(world.puck.x, ownDotSideSign(d) * boardsZ()));
@@ -9500,8 +9646,7 @@ function releaseSideBankMeet(s: Skater): { tx: number; tz: number } | null {
       // x and close to the glass. A bank that is still leaving the wall keeps
       // tracking the puck. Chasing a 30 m/s ride pulls him into a pass he misses.
       const alongWall = Math.abs(puck.vz) < Math.abs(puck.vx) * 0.35 && Math.abs(puck.z) > 10;
-      const closing =
-        alongWall && (s.x - puck.x) * puck.vx > 0 && Math.abs(puck.x - s.x) > 2.5;
+      const closing = alongWall && (s.x - puck.x) * puck.vx > 0 && Math.abs(puck.x - s.x) > 2.5;
       tx = closing ? s.x : puck.x;
       if (tx * attack < BLUE_X + 2.2) tx = attack * (BLUE_X + 2.2);
       const cap = attack * (GOAL_LINE_X - 2.4);
@@ -9515,8 +9660,7 @@ function releaseSideBankMeet(s: Skater): { tx: number; tz: number } | null {
   if (ray && !classicPointOwnsCarom(ray)) return caromMeetPoint(s, ray);
   const boards = RINK_W / 2;
   const off = boards - Math.abs(world.puck.z);
-  const tz =
-    off < 1.5 ? Math.sign(world.puck.z || release) * (boards - 2) : world.puck.z;
+  const tz = off < 1.5 ? Math.sign(world.puck.z || release) * (boards - 2) : world.puck.z;
   const spot = clampLane(world.puck.x, tz, attack);
   return clampPassMeet(spot.tx, spot.tz);
 }
@@ -9609,7 +9753,15 @@ function noteBoardLeavePass(): void {
   if (intent || nearestBoards(puck.x, puck.z).dist <= RIM_NEAR) boardLeavePass = true;
 }
 
-function noteLooseBoardHit(vx0: number, vz0: number, vx1: number, vz1: number, nx: number, nz: number, vnIn: number): void {
+function noteLooseBoardHit(
+  vx0: number,
+  vz0: number,
+  vx1: number,
+  vz1: number,
+  nx: number,
+  nz: number,
+  vnIn: number,
+): void {
   if (!loosePassLive()) return;
   boardLeavePass = true;
   const vnOut = vx1 * nx + vz1 * nz;
@@ -9905,7 +10057,8 @@ function boardPassRemainsInAttackingZone(): boolean {
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
   if (passer) {
     const end = attackSign(passer.side);
-    if (zoneAtX(world.lastPassX) === end && zoneAtX(world.puck.x) === end) ozBoardPassLatched = true;
+    if (zoneAtX(world.lastPassX) === end && zoneAtX(world.puck.x) === end)
+      ozBoardPassLatched = true;
   }
   if (boardPassFrontOfNet()) ozBoardPassLatched = true;
   return ozBoardPassLatched;
@@ -9996,14 +10149,23 @@ function selectedRailChaser(): number {
     const namedT = named ? earliestRailMeetT(named, samples) : null;
     // A loose nearest-on-the-ray guess is not a clear receiver. A named
     // target, or someone who can still meet the rail promptly, is.
-    if (named && !railPuckGonePast(named, samples) && (world.lastPassTo === named.id || (namedT !== null && namedT < 1.2))) {
+    if (
+      named &&
+      !railPuckGonePast(named, samples) &&
+      (world.lastPassTo === named.id || (namedT !== null && namedT < 1.2))
+    ) {
       railChaserId = named.id;
       return railChaserId;
     }
   }
   if (world.lastPassTo !== null) {
     const named = world.skaters[world.lastPassTo];
-    if (named && named.kind !== "goalie" && named.id !== world.userId && !railPuckGonePast(named, samples)) {
+    if (
+      named &&
+      named.kind !== "goalie" &&
+      named.id !== world.userId &&
+      !railPuckGonePast(named, samples)
+    ) {
       railChaserId = named.id;
       return railChaserId;
     }
@@ -10029,7 +10191,9 @@ function selectedRailChaser(): number {
     if (t === null) continue;
     const d = Math.hypot(s.x - world.puck.x, s.z - world.puck.z);
     const sooner = t < bestT - 0.05;
-    const tied = Math.abs(t - bestT) <= 0.05 && (d < bestD - 0.05 || (Math.abs(d - bestD) <= 0.05 && (!best || s.id < best.id)));
+    const tied =
+      Math.abs(t - bestT) <= 0.05 &&
+      (d < bestD - 0.05 || (Math.abs(d - bestD) <= 0.05 && (!best || s.id < best.id)));
     if (sooner || tied) {
       best = s;
       bestT = t;
@@ -10150,7 +10314,10 @@ function skateGoalieBehind(g: Skater, tx: number, tz: number, dt: number): void 
   const dz = via.tz - g.z;
   const d = Math.hypot(dx, dz) || 1;
   const behindMag = d < 0.35 ? 0.45 : 1;
-  noteAiTarget(g.id, via.tx, via.tz, behindMag, true, "chase_current", null, { x: via.tx, z: via.tz });
+  noteAiTarget(g.id, via.tx, via.tz, behindMag, true, "chase_current", null, {
+    x: via.tx,
+    z: via.tz,
+  });
   integrateSkater(g, dx / d, dz / d, behindMag, true, dt);
   orientGoalieOut(g, dt);
   keepInBowl(g);
@@ -10187,11 +10354,7 @@ function boardRailMeet(s: Skater): { tx: number; tz: number } | null {
     const catchPt = railCatchPoint(p);
     if (!railSamplePlayable(s, p, catchPt)) continue;
     const dx = Math.abs(p.x - s.x);
-    if (
-      !best ||
-      dx < best.dx - 0.35 ||
-      (dx <= best.dx + 0.35 && p.t < best.t)
-    ) {
+    if (!best || dx < best.dx - 0.35 || (dx <= best.dx + 0.35 && p.t < best.t)) {
       best = { t: p.t, tx: catchPt.tx, tz: catchPt.tz, dx };
     }
   }
@@ -10219,7 +10382,14 @@ function boardPuckAtMyX(s: Skater): { tx: number; tz: number } | null {
   const held = clampLane(tx, tz, attack);
   held.tz = tz;
   if (resolveCage(held.tx, held.tz, s.radius, true).hit) {
-    const clear = aimPastGoal(held.tx, held.tz, 0, 0, (Math.sign(held.tx) || 1) as 1 | -1, s.radius);
+    const clear = aimPastGoal(
+      held.tx,
+      held.tz,
+      0,
+      0,
+      (Math.sign(held.tx) || 1) as 1 | -1,
+      s.radius,
+    );
     return clampPassMeet(clear.tx, clear.tz);
   }
   return clampPassMeet(held.tx, held.tz);
@@ -10912,13 +11082,19 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
         pointReceive = true;
       } else {
         const defs = world.skaters.filter((p) => p.side === s.side && p.kind === "defense");
-        const di = Math.max(0, defs.findIndex((p) => p.id === s.id));
+        const di = Math.max(
+          0,
+          defs.findIndex((p) => p.id === s.id),
+        );
         c.tx = attack * (BLUE_X + 0.35 + di * 0.85);
         c.tz = wall * (di === 0 ? 1 : 0.7);
       }
     } else {
       const wings = world.skaters.filter((p) => p.side === s.side && p.kind === "winger");
-      const fi = Math.max(0, wings.findIndex((p) => p.id === s.id));
+      const fi = Math.max(
+        0,
+        wings.findIndex((p) => p.id === s.id),
+      );
       const dot = attack * FACEOFF_EZ_X;
       const low = attack * (GOAL_LINE_X - 2.8);
       const meet = ontoPassPuck(s);
@@ -11033,10 +11209,7 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
       userPress = null;
       const carrier = puck.owner !== null ? world.skaters[puck.owner] : null;
       wallChase =
-        !!carrier &&
-        carrier.side !== s.side &&
-        s.kind === "winger" &&
-        forwardRole(s) !== "center";
+        !!carrier && carrier.side !== s.side && s.kind === "winger" && forwardRole(s) !== "center";
     }
   }
   // Faceoff-win pass back to the defense. Stay on the faceoff half: hold a
@@ -11669,28 +11842,32 @@ function thinkWithoutPuck(s: Skater): { wx: number; wz: number; mag: number; bur
     }
   }
   const rep = repulsion(s);
-  const rw =
-    faceoffDHold
-      ? 0.04
-      : cornerSettled || shapeHold
-        ? 0
-        : cornerHold
+  const rw = faceoffDHold
+    ? 0.04
+    : cornerSettled || shapeHold
+      ? 0
+      : cornerHold
         ? 0.08
         : openEnd !== 0 || retrieving || stickChase
-        ? 0.12
-        : passToMe || oneTimerMeet || matePuckChase || loosePassChase || pointReceive || passIntercept
-          ? 0.06
-          : rushJoin
-            ? 0.1
-            : ozHoldSkate || breakoutHold
-              ? 0
-              : userPress === "on"
-                ? 0.05
-                : s.side === "home" && weHave && !passToMe
-                  ? 1.15
-                  : dist < 2
-                    ? 0.55
-                    : 1;
+          ? 0.12
+          : passToMe ||
+              oneTimerMeet ||
+              matePuckChase ||
+              loosePassChase ||
+              pointReceive ||
+              passIntercept
+            ? 0.06
+            : rushJoin
+              ? 0.1
+              : ozHoldSkate || breakoutHold
+                ? 0
+                : userPress === "on"
+                  ? 0.05
+                  : s.side === "home" && weHave && !passToMe
+                    ? 1.15
+                    : dist < 2
+                      ? 0.55
+                      : 1;
   let interceptT: number | null = null;
   let interceptPos: { x: number; z: number } | null = null;
   const meeting =
@@ -11915,7 +12092,8 @@ function pursueAroundNet(
   const flank = onIce(mouth - end * frontGap, side * frontLat, s.radius);
   const aimDepth = (mouth - aim.tx) * end;
   const onPuck = Math.hypot(s.x - px, s.z - pz) < 1.6;
-  const shallow = skater && !onPuck && aimDepth < NET_SUPPORT_DEPTH && Math.abs(aim.tz) > GOAL_W / 2;
+  const shallow =
+    skater && !onPuck && aimDepth < NET_SUPPORT_DEPTH && Math.abs(aim.tz) > GOAL_W / 2;
   const use = shallow ? flank : aim;
   if (
     !chasePathBlocked(s.x, s.z, use.tx, use.tz, s.radius) &&
@@ -12368,7 +12546,11 @@ function goalieSkateCap(s: Skater): number {
  */
 const goalieDiveSave = new Map<number, "goalieDivingStickSave" | "goalieDivingGloveSave">();
 
-function goalieDivePoseFor(s: Skater, dx: number, dz: number): "goalieDivingStickSave" | "goalieDivingGloveSave" {
+function goalieDivePoseFor(
+  s: Skater,
+  dx: number,
+  dz: number,
+): "goalieDivingStickSave" | "goalieDivingGloveSave" {
   let lx = 0;
   if (Math.hypot(dx, dz) > 0.05) lx = skaterLocal(s, s.x + dx, s.z + dz).lx;
   if (Math.abs(lx) < 0.08) lx = skaterLocal(s, world.puck.x, world.puck.z).lx;
@@ -13347,9 +13529,7 @@ function thinkGoalie(s: Skater, dt: number): void {
   };
 
   const dekeOnMe =
-    !!attackOnMe &&
-    !!holder &&
-    (holder.deke > 0.02 || Math.abs(holder.stickPull) > 0.02);
+    !!attackOnMe && !!holder && (holder.deke > 0.02 || Math.abs(holder.stickPull) > 0.02);
   const wasDeke = goalieDekeLat.has(s.id);
   if (dekeOnMe) goalieDekeLat.add(s.id);
   else goalieDekeLat.delete(s.id);
@@ -13539,7 +13719,12 @@ function interceptReachable(s: Skater, x: number, z: number, t: number): boolean
   return dist <= speed * Math.max(t, 0.12) + 2.2;
 }
 
-function holdPrimaryLock(s: Skater, x: number, z: number, t: number): { x: number; z: number; t: number } {
+function holdPrimaryLock(
+  s: Skater,
+  x: number,
+  z: number,
+  t: number,
+): { x: number; z: number; t: number } {
   const passAt = world.lastPass;
   if (!primaryLooseLock || primaryLooseLock.id !== s.id || primaryLooseLock.passAt !== passAt) {
     primaryLooseLock = { id: s.id, passAt, x, z, t };
@@ -13672,19 +13857,25 @@ function looseFramePlan(): LoosePlan {
 /** Read interceptors this frame already chose. Does not plan a new one. */
 function looseExtraId(primaryId: number | null): number | null {
   if (passInterceptFrame === world.time) {
-    if (passInterceptPrimary >= 0 && passInterceptPrimary !== primaryId) return passInterceptPrimary;
+    if (passInterceptPrimary >= 0 && passInterceptPrimary !== primaryId)
+      return passInterceptPrimary;
     for (const id of passIntercepts.keys()) {
       if (id !== primaryId) return id;
     }
   }
   if (otMeetFrame === world.time && otMeetId >= 0 && otMeetId !== primaryId) return otMeetId;
-  if (boardOtChaseFrame === world.time && boardOtChaseId >= 0 && boardOtChaseId !== primaryId) return boardOtChaseId;
+  if (boardOtChaseFrame === world.time && boardOtChaseId >= 0 && boardOtChaseId !== primaryId)
+    return boardOtChaseId;
   return null;
 }
 
 function supportOrigin(primary: Skater, plan: LoosePlan): { x: number; z: number } {
   if (plan.nearMiss && plan.missAim) return plan.missAim;
-  if (primaryLooseLock && primaryLooseLock.id === primary.id && primaryLooseLock.passAt === world.lastPass) {
+  if (
+    primaryLooseLock &&
+    primaryLooseLock.id === primary.id &&
+    primaryLooseLock.passAt === world.lastPass
+  ) {
     return { x: primaryLooseLock.x, z: primaryLooseLock.z };
   }
   const meet = ontoPassPuck(primary);
@@ -13767,9 +13958,21 @@ function steerPrimary(s: Skater, wish: LooseWish, plan: LoosePlan): LooseWish {
     }
   }
   const moved =
-    !note?.hasTarget || Math.hypot(tx - note.targetX, tz - note.targetZ) > 0.2 || (plan.nearMiss && plan.missAim !== null);
+    !note?.hasTarget ||
+    Math.hypot(tx - note.targetX, tz - note.targetZ) > 0.2 ||
+    (plan.nearMiss && plan.missAim !== null);
   if (replaced && moved) {
-    noteAiTarget(s.id, tx, tz, effort, forceBurst || wish.burst, reason, interceptT, { x: tx, z: tz }, true);
+    noteAiTarget(
+      s.id,
+      tx,
+      tz,
+      effort,
+      forceBurst || wish.burst,
+      reason,
+      interceptT,
+      { x: tx, z: tz },
+      true,
+    );
     return steerAt(s, tx, tz, wish.mag, wish.burst);
   }
   if (note) {
@@ -15640,7 +15843,14 @@ function deflectSaveWhiff(): boolean {
 }
 
 /** The puck's path meets the mouth: under the bar and between the posts. Ice holds a low puck up. */
-function pathMeetsMouth(x: number, y: number, z: number, vx: number, vy: number, vz: number): boolean {
+function pathMeetsMouth(
+  x: number,
+  y: number,
+  z: number,
+  vx: number,
+  vy: number,
+  vz: number,
+): boolean {
   for (const side of [1, -1] as const) {
     if (vx * side < 0.35) continue;
     const mouth = side * GOAL_LINE_X;
@@ -16294,7 +16504,8 @@ function inferSauceAim(s: Skater, ax: number, az: number): SauceAim {
   // The far end of a length-of-ice aim is not a glass dump. From the defensive
   // zone that used to mark the saucer over, so a short charge still lofted at it.
   const farFlatEnd = !!hit && Math.abs(hit.nx) > 0.92 && hit.dist > 12;
-  const board = !!hit && !farFlatEnd && (aimIsBoard(from, ax, az, hit) || alongWallSide(from, ax, az) !== null);
+  const board =
+    !!hit && !farFlatEnd && (aimIsBoard(from, ax, az, hit) || alongWallSide(from, ax, az) !== null);
   if (board && hit) {
     return {
       dist: Math.max(0.6, hit.dist),
@@ -16398,13 +16609,7 @@ function keepShotUnderGlass(
   return lo;
 }
 
-function holdCpuReleaseInRink(
-  s: Skater,
-  vx: number,
-  vz: number,
-  vy: number,
-  grav: number,
-): number {
+function holdCpuReleaseInRink(s: Skater, vx: number, vz: number, vy: number, grav: number): number {
   if (cpuKeepsCrowdArc(s)) return vy;
   const from = passOrigin(s);
   return keepShotUnderGlass(from.x, from.z, vx, vz, vy, grav);
@@ -16562,7 +16767,17 @@ function releaseSelectSauce(act: Actions): boolean {
   const aim = shotAim(act);
   const speedHold = sauceOnlyRelease ? 0 : act.aHoldFor;
   const sauceHoldS = full ? SAUCE_FULL_HOLD : hold;
-  fireUserChargedPass(act, passer, aim.mx, aim.my, goalie, directed !== null, speedHold, sauceHoldS, true);
+  fireUserChargedPass(
+    act,
+    passer,
+    aim.mx,
+    aim.my,
+    goalie,
+    directed !== null,
+    speedHold,
+    sauceHoldS,
+    true,
+  );
   return true;
 }
 
@@ -16941,10 +17156,7 @@ function userHighFlipLaunch(
   const nzHi = Math.max(1.35, edge - 0.4);
   const dzLo = edge + 0.55;
   const dzHi = Math.max(dzLo + 1, GOAL_LINE_X - 3.2);
-  let depth =
-    simRand() < 0.5
-      ? 0.95 + simRand() * (nzHi - 0.95)
-      : dzLo + simRand() * (dzHi - dzLo);
+  let depth = simRand() < 0.5 ? 0.95 + simRand() * (nzHi - 0.95) : dzLo + simRand() * (dzHi - dzLo);
   depth = Math.max(depth, 0.9, from.x * attack + 2.2);
   const zoneCap = GOAL_LINE_X - 2.4;
   if (depth > zoneCap) depth = zoneCap;
@@ -17047,7 +17259,8 @@ function goalieLengthPlay(s: Skater, play: FarPlay, registerShot = true): void {
   const cpuLengthShot =
     s.side === "away" && s.id !== world.userId && play.flip && play.high && play.bank === 0;
   // Straight user clear: aim up is the high flip, anything else is the full-rink shot.
-  let keepRink = (homeStick && play.bank === 0 && !play.flip) || (cpuLengthShot && cpuGoalieShotLook(s));
+  let keepRink =
+    (homeStick && play.bank === 0 && !play.flip) || (cpuLengthShot && cpuGoalieShotLook(s));
   let luck = play.bank !== 0 ? farBankLuck() : farLuck();
   if (keepRink) luck = "in";
   const aim = farAim(luck, play.bank);
@@ -17274,7 +17487,8 @@ function goalieMustHoldCover(s: Skater): boolean {
   // A live shootout never runs the cover clock, so the hold would block every release.
   // The save celebration is phase result. The goalie can still pass, saucer, or shoot.
   const soHold = world.shootout;
-  if (s.side === "home" && soHold && (soHold.phase === "live" || soHold.phase === "result")) return false;
+  if (s.side === "home" && soHold && (soHold.phase === "live" || soHold.phase === "result"))
+    return false;
   return goalieDefendZone(s.side, world.puck.x) && world.coverT < GOALIE_HOLD;
 }
 
@@ -17286,7 +17500,13 @@ function passFindLocked(directed: boolean): { skipFind: boolean; lock: boolean }
   return { skipFind, lock: ui.passLock && !skipFind };
 }
 
-function doGoalieOutlet(s: Skater, mx: number, my: number, saucer: boolean, fromUser = false): void {
+function doGoalieOutlet(
+  s: Skater,
+  mx: number,
+  my: number,
+  saucer: boolean,
+  fromUser = false,
+): void {
   if (shootoutBlocksPuckPlay()) return;
   if (periodEndLive() && !periodEndUserPlayOk(s)) return;
   const directed = fromUser || s.id === world.userId;
@@ -17469,7 +17689,8 @@ function bankTarget(hit: BoardHit, ax: number, az: number, from: Skater): Skater
     }
   }
   if (best) return best;
-  if (from.id === world.userId && from.kind !== "goalie" && boardReturnSkater(hit, ax, az, from)) return from;
+  if (from.id === world.userId && from.kind !== "goalie" && boardReturnSkater(hit, ax, az, from))
+    return from;
   return null;
 }
 
@@ -18848,7 +19069,8 @@ function launchShotAtNet(
     const sharp = cpuReleaseSharp(from.x, from.z, attack);
     sprayAmt *= cpuAimErr(sharp) * (1 - 0.55 * sharp);
   }
-  const spray = ironKind || (drillAim && !cpuDrillErr) || shotIron ? 0 : (simRand() - 0.5) * sprayAmt;
+  const spray =
+    ironKind || (drillAim && !cpuDrillErr) || shotIron ? 0 : (simRand() - 0.5) * sprayAmt;
   const flight = Math.max(0.14, dist / Math.max(8, power));
   if (drillAim) {
     drillRecastAt = world.time + drillArriveTime(dist, power);
@@ -18946,12 +19168,19 @@ function oneTimerReceiver(): Skater | null {
   if (selfBoardShooter(passer) && world.puck.owner === passer.id) return passer;
   if (world.lastPassTo !== null) {
     const t = world.skaters[world.lastPassTo];
-    if (t && t.side === "home" && t.kind !== "goalie" && (t.id !== passer.id || selfBoardShooter(t))) return t;
+    if (
+      t &&
+      t.side === "home" &&
+      t.kind !== "goalie" &&
+      (t.id !== passer.id || selfBoardShooter(t))
+    )
+      return t;
   }
   if (world.oneTimerArmed && world.lastPassTo === null) {
     const id = oneTimerMeetId();
     const meet = id >= 0 ? world.skaters[id] : undefined;
-    if (meet && meet.side === "home" && meet.kind !== "goalie" && meet.id !== passer.id) return meet;
+    if (meet && meet.side === "home" && meet.kind !== "goalie" && meet.id !== passer.id)
+      return meet;
   }
   let best: Skater | null = null;
   let bestD = 99;
@@ -18987,7 +19216,8 @@ const BOARD_SELF_RIM_ONE_TIMER_CAP = 3.6;
  */
 function selfBoardShooter(s: Skater): boolean {
   if (s.id !== world.userId || s.side !== "home" || s.kind === "goalie") return false;
-  if (boardPassIntent !== "rim" && boardPassIntent !== "bank" && boardPassIntent !== "carom") return false;
+  if (boardPassIntent !== "rim" && boardPassIntent !== "bank" && boardPassIntent !== "carom")
+    return false;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
   if (!passer || passer.id !== s.id) return false;
   if (boardPassIntent === "bank") return world.lastPassTo === s.id;
@@ -19008,7 +19238,11 @@ function selfBoardShotReady(s: Skater): boolean {
   if (!selfBoardShooter(s)) return false;
   if (boardPassIntent === "rim" && boardRide?.phase === "seek") return false;
   if (boardPassIntent === "bank" && boardBank) return false;
-  if (boardPassIntent === "carom" && passBoardHits <= 0 && nearestBoards(world.puck.x, world.puck.z).dist > 1.6)
+  if (
+    boardPassIntent === "carom" &&
+    passBoardHits <= 0 &&
+    nearestBoards(world.puck.x, world.puck.z).dist > 1.6
+  )
     return false;
   return true;
 }
@@ -19134,7 +19368,8 @@ export function boardOneTimerChaseId(): number {
   boardOtChaseFrame = world.time;
   boardOtChaseId = -1;
   // Teammate chase keeps the 3s cap. A self rim shot may still be live until 3.6s.
-  if (!world.oneTimerArmed || !boardPassLoose() || boardOneTimerAge() > BOARD_ONE_TIMER_CAP) return -1;
+  if (!world.oneTimerArmed || !boardPassLoose() || boardOneTimerAge() > BOARD_ONE_TIMER_CAP)
+    return -1;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
   if (!passer || passer.side !== "home") return -1;
   const samples = boardRailSamples();
@@ -19154,7 +19389,13 @@ export function boardOneTimerChaseId(): number {
     }
   }
   const wall = boardRailDefense();
-  if (wall && wall.id !== world.userId && cpuCanChase(wall) && samples && !railPuckGonePast(wall, samples)) {
+  if (
+    wall &&
+    wall.id !== world.userId &&
+    cpuCanChase(wall) &&
+    samples &&
+    !railPuckGonePast(wall, samples)
+  ) {
     boardOtChaseId = wall.id;
     return boardOtChaseId;
   }
@@ -19163,7 +19404,8 @@ export function boardOneTimerChaseId(): number {
   let best = -1;
   let bestD = Infinity;
   for (const s of world.skaters) {
-    if (s.side !== "home" || s.kind === "goalie" || s.id === world.userId || s.id === passer.id) continue;
+    if (s.side !== "home" || s.kind === "goalie" || s.id === world.userId || s.id === passer.id)
+      continue;
     if (!cpuCanChase(s)) continue;
     const d = Math.hypot(s.x - puck.x, s.z - puck.z);
     if (d < bestD - 0.001 || (Math.abs(d - bestD) <= 0.001 && (best < 0 || s.id < best))) {
@@ -19194,7 +19436,8 @@ function tryFireArmedOneTimer(): void {
   if (world.time - world.lastShoot < 0.08) return;
   const t = oneTimerReceiver();
   if (!t) {
-    const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : world.time - world.lastPass;
+    const sinceArm =
+      oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : world.time - world.lastPass;
     // A press after the tape clock is a new attempt. Do not drop it on the same frame.
     if (world.time - world.lastPass > 2.2 && sinceArm > 2.2 && !boardOneTimerHeld()) {
       world.oneTimerArmed = false;
@@ -19285,9 +19528,7 @@ function pushOneTimerMiss(lines: number, err = 1): void {
   if (lines >= 2) {
     const side = Math.abs(zAt) > 0.15 ? Math.sign(zAt) : simRand() < 0.5 ? -1 : 1;
     const want =
-      simRand() < 0.9
-        ? side * (1.55 + simRand() * 1.7)
-        : zAt + side * (0.4 + simRand() * 0.35);
+      simRand() < 0.9 ? side * (1.55 + simRand() * 1.7) : zAt + side * (0.4 + simRand() * 0.35);
     kickOneTimerZ((want - zAt) * err);
     if (simRand() < 0.6 * err) puck.vy += (3.6 + simRand() * 4.2) * err;
     return;
@@ -19350,8 +19591,7 @@ function fireOneTimer(t: Skater): void {
   // Same mouth spot as a wrist or slap. Centered stick is the middle of the net.
   // launchShotAtNet sends stickBlade at that spot. Yaw is not the shot direction.
   const zone = noteOneTimerZone(t);
-  const spray =
-    zone === "own" || zone === "nz" ? (slap ? 0.016 : 0.01) : slap ? 0.018 : 0.016;
+  const spray = zone === "own" || zone === "nz" ? (slap ? 0.016 : 0.01) : slap ? 0.018 : 0.016;
   const dist = launchShotAtNet(
     t,
     world.oneTimerMx,
@@ -19414,7 +19654,10 @@ function shotFromHold(holdT: number, spd: number): { power: number; slap: boolea
     mph = SKATER_SHOT_HI_MPH;
   }
   if (!slap) mph = Math.max(SKATER_SHOT_LO_MPH, mph);
-  mph = Math.min(SKATER_SHOT_HI_MPH, mph + Math.min(SHOT_SPEED_ADD_CAP_MPH, spd * SHOT_SPEED_ADD_PER_MPS));
+  mph = Math.min(
+    SKATER_SHOT_HI_MPH,
+    mph + Math.min(SHOT_SPEED_ADD_CAP_MPH, spd * SHOT_SPEED_ADD_PER_MPS),
+  );
   if (!slap) mph = Math.max(SKATER_SHOT_LO_MPH, mph);
   return { power: mph / MPH, slap };
 }
@@ -19499,12 +19742,7 @@ function stickFromWorld(ax: number, az: number): { mx: number; my: number } {
 
 /** Live stick aim, pulled back onto the windup cone when it has left it. */
 function releaseAim(s: Skater, mx: number, my: number): { mx: number; my: number } {
-  if (
-    s.id !== world.userId ||
-    !windupCommitAim ||
-    s.windup <= 0.04 ||
-    world.windupCancel
-  ) {
+  if (s.id !== world.userId || !windupCommitAim || s.windup <= 0.04 || world.windupCancel) {
     return { mx, my };
   }
   const live = aimDir(s, mx, my);
@@ -19544,7 +19782,8 @@ function shotReach(s: Skater): number {
 
 function wristMph(roll: number, spd: number): number {
   const t = Math.max(0, Math.min(1, roll));
-  const mph = SKATER_SHOT_LO_MPH + t * 13 + Math.min(SHOT_SPEED_ADD_CAP_MPH, spd * SHOT_SPEED_ADD_PER_MPS);
+  const mph =
+    SKATER_SHOT_LO_MPH + t * 13 + Math.min(SHOT_SPEED_ADD_CAP_MPH, spd * SHOT_SPEED_ADD_PER_MPS);
   return Math.max(SKATER_SHOT_LO_MPH, Math.min(86, mph));
 }
 
@@ -19785,7 +20024,10 @@ function cpuShelfPocket(s: Skater): { tZ: number; wantY: number; p: number } | n
   const onSide = cells.filter((c) => (Math.sign(c.z) || side) === side);
   const pool = onSide.length ? onSide : cells;
   const pick = pool[Math.floor(simRand() * pool.length)]!;
-  const tZ = Math.max(-hw + 0.12, Math.min(hw - 0.12, pick.z + (simRand() - 0.5) * board.colW * 0.45));
+  const tZ = Math.max(
+    -hw + 0.12,
+    Math.min(hw - 0.12, pick.z + (simRand() - 0.5) * board.colW * 0.45),
+  );
   const wantY = Math.max(
     PUCK_Y + 0.2,
     Math.min(mouthTopY() - 0.03, pick.y + (simRand() - 0.35) * board.rowH * 0.22),
@@ -20075,12 +20317,18 @@ function cpuWantsSaucer(s: Skater, mate: Skater): boolean {
   if (s.id === world.userId || s.kind === "goalie") return false;
   const dist = Math.hypot(mate.x - s.x, mate.z - s.z);
   const blocked =
-    laneBlocked(s.x, s.z, mate.x, mate.z, s.side) || passTraffic(s.x, s.z, mate.x, mate.z, s.side) > 0;
+    laneBlocked(s.x, s.z, mate.x, mate.z, s.side) ||
+    passTraffic(s.x, s.z, mate.x, mate.z, s.side) > 0;
   const pressure = nearestFoe(s).d;
   const attack = attackDir(s.side);
   const depth = (attack * GOAL_LINE_X - mate.x) * attack;
   const slotFeed =
-    depth > -0.55 && depth < 16 && Math.abs(mate.z) < 9.5 && dist < 14 && !blocked && pressure > 3.2;
+    depth > -0.55 &&
+    depth < 16 &&
+    Math.abs(mate.z) < 9.5 &&
+    dist < 14 &&
+    !blocked &&
+    pressure > 3.2;
   if (slotFeed) return false;
   let p = 0.07;
   if (dist > 12) p += 0.34;
@@ -20326,13 +20574,18 @@ function defensiveRush(user: Skater): { x: number; z: number; vx: number; vz: nu
   if (holder && holder.side !== user.side && holder.kind !== "goalie") {
     const toward = holder.vx * defend;
     const onOurHalf = holder.x * defend > -6;
-    if (toward > 0.65 || onOurHalf) return { x: holder.x, z: holder.z, vx: holder.vx, vz: holder.vz };
+    if (toward > 0.65 || onOurHalf)
+      return { x: holder.x, z: holder.z, vx: holder.vx, vz: holder.vz };
     return null;
   }
   if (puck.owner !== null) return null;
   const spd = Math.hypot(puck.vx, puck.vz);
   if (spd < 3.5 || puck.vx * defend < 2.6) return null;
-  if (world.lastShooter !== null && world.lastShoot >= world.lastPass && world.time - world.lastShoot < 0.9) {
+  if (
+    world.lastShooter !== null &&
+    world.lastShoot >= world.lastPass &&
+    world.time - world.lastShoot < 0.9
+  ) {
     const sh = world.skaters[world.lastShooter];
     if (sh && sh.side === user.side) return null;
   }
@@ -20412,7 +20665,10 @@ function changePlayer(): void {
   }
   const sincePass = world.time - world.lastPass;
   const passLive =
-    puck.owner === null && sincePass >= 0 && sincePass < SWITCH_PASS_WINDOW && world.lastShoot <= world.lastPass;
+    puck.owner === null &&
+    sincePass >= 0 &&
+    sincePass < SWITCH_PASS_WINDOW &&
+    world.lastShoot <= world.lastPass;
   // A live loose puck goes to whoever can play it now. The skater named at the
   // release wins that only when they are still clearly ahead.
   if (passLive) {
@@ -20855,7 +21111,11 @@ function impactSpeedSin(hvx: number, hvz: number, vvx: number, vvz: number): num
  * yaw 0 faces −Z, so a hitter at world +X is on the right and this returns +1.
  * A dead-center contact (lx === 0) is +1. No coin flip.
  */
-function impactSideSign(body: { x: number; z: number; yaw: number }, hx: number, hz: number): number {
+function impactSideSign(
+  body: { x: number; z: number; yaw: number },
+  hx: number,
+  hz: number,
+): number {
   const { c, sn } = yawBasis(body.yaw);
   const lx = (hx - body.x) * c - (hz - body.z) * sn;
   // sin(π) is not exact 0, so a contact on the facing axis can be a few ulps off center.
@@ -20958,7 +21218,11 @@ function pokeCheck(user: Skater): void {
     const ahead = (holder.x - user.x) * fx + (holder.z - user.z) * fz;
     if (holder.kind === "goalie") {
       const reach = holder.coverPose > 0.25 ? 2.55 : 2.2;
-      if ((dBlade < reach || dBody < reach + 0.2) && ahead > -0.85 && !puckClearsFlatDive(user, puck.y)) {
+      if (
+        (dBlade < reach || dBody < reach + 0.2) &&
+        ahead > -0.85 &&
+        !puckClearsFlatDive(user, puck.y)
+      ) {
         notePuckCollision(user, puck.y, flatDiveSkater(user), puckVolumeMaxY(user), "xz_distance");
         const towardCenter = attackDir(holder.side);
         const lx = -fz;
@@ -20989,11 +21253,17 @@ function pokeCheck(user: Skater): void {
     }
     const cpu = user.id !== world.userId;
     const poke = cpuPokeTune();
-    const reach = (dive ? DIVE_POKE_BLADE : cpu ? poke.reach : goaliePoke ? GOALIE_STICK_LEN + 0.2 : 1.95) * (cpu ? 1 : reachMul);
+    const reach =
+      (dive ? DIVE_POKE_BLADE : cpu ? poke.reach : goaliePoke ? GOALIE_STICK_LEN + 0.2 : 1.95) *
+      (cpu ? 1 : reachMul);
     const bodyR = (dive ? DIVE_POKE_BODY : cpu ? 0 : 2.25) * (cpu ? 1 : reachMul);
     const aheadMin = cpu && !dive ? 0.22 : -0.85;
     let carrierHandled = false;
-    if ((dBlade < reach || (bodyR > 0 && dBody < bodyR)) && ahead > aheadMin && !puckClearsFlatDive(user, puck.y)) {
+    if (
+      (dBlade < reach || (bodyR > 0 && dBody < bodyR)) &&
+      ahead > aheadMin &&
+      !puckClearsFlatDive(user, puck.y)
+    ) {
       carrierHandled = true;
       notePuckCollision(user, puck.y, flatDiveSkater(user), puckVolumeMaxY(user), "xz_distance");
       failShootoutGoaliePoke(user);
@@ -21116,8 +21386,7 @@ function pokeCheck(user: Skater): void {
     d = Math.min(d, Math.hypot(hand.x - puck.x, hand.z - puck.z));
   }
   const dBody = Math.hypot(user.x - puck.x, user.z - puck.z);
-  const pokeReach =
-    userControlsGoalie(user) ? GOALIE_STICK_LEN + 0.2 : 0.95 * (stance ? 1.35 : 1);
+  const pokeReach = userControlsGoalie(user) ? GOALIE_STICK_LEN + 0.2 : 0.95 * (stance ? 1.35 : 1);
   const bladeHit = user.poke > 0 && d < pokeReach && puck.y < BLADE_POKE_MAX_Y;
   const throughBody =
     user.id === world.userId &&
@@ -21157,7 +21426,13 @@ function pokeCheck(user: Skater): void {
       return;
     const bladeSnap = stickBlade(user);
     if (segmentHitsCage(puck.x, puck.z, bladeSnap.x, bladeSnap.z)) return;
-    notePuckCollision(user, puck.y, true, bladeHit ? BLADE_POKE_MAX_Y : LOOSE_BODY_MAX_Y, "xz_distance");
+    notePuckCollision(
+      user,
+      puck.y,
+      true,
+      bladeHit ? BLADE_POKE_MAX_Y : LOOSE_BODY_MAX_Y,
+      "xz_distance",
+    );
     noteUserPossession(user.id);
     puck.owner = user.id;
     const livePass =
@@ -21511,7 +21786,10 @@ function goalieHandZ(s: Skater, hand: "glove" | "blocker"): 1 | -1 {
   return hand === "blocker" ? blocker : blocker === 1 ? -1 : 1;
 }
 
-const goalieHandSave = new Map<number, { pose: "goalieGloveSave" | "goalieBlockerSave"; until: number }>();
+const goalieHandSave = new Map<
+  number,
+  { pose: "goalieGloveSave" | "goalieBlockerSave"; until: number }
+>();
 
 export function goalieHandSavePose(s: Skater): "goalieGloveSave" | "goalieBlockerSave" | null {
   const rec = goalieHandSave.get(s.id);
@@ -21544,7 +21822,10 @@ function userGoalieHandSave(user: Skater, hand: "glove" | "blocker", dive: boole
       const z = goalieHandZ(user, hand);
       user.vx = 0;
       user.vz = z * 7.5;
-      goalieDiveSave.set(user.id, hand === "glove" ? "goalieDivingGloveSave" : "goalieDivingStickSave");
+      goalieDiveSave.set(
+        user.id,
+        hand === "glove" ? "goalieDivingGloveSave" : "goalieDivingStickSave",
+      );
     }
   } else {
     goalieHandSave.set(user.id, {
@@ -21554,7 +21835,15 @@ function userGoalieHandSave(user: Skater, hand: "glove" | "blocker", dive: boole
   }
   if (!goalieHandContactsPuck(user, hand)) return;
   const end: 1 | -1 = defendDir(user.side) >= 0 ? 1 : -1;
-  applyGoalieSave(user, world.puck, 0.7, end * GOAL_LINE_X - end * 0.8, hand === "glove", false, hand === "blocker");
+  applyGoalieSave(
+    user,
+    world.puck,
+    0.7,
+    end * GOAL_LINE_X - end * 0.8,
+    hand === "glove",
+    false,
+    hand === "blocker",
+  );
   user.poke = 0;
   if (shootoutUserGoalie(user)) failShootoutGoaliePoke(user);
 }
@@ -21577,7 +21866,15 @@ function startGoalieDiveSave(user: Skater): void {
   goalieDiveSave.set(user.id, pose);
   if (!goalieHandContactsPuck(user, hand)) return;
   const end: 1 | -1 = defendDir(user.side) >= 0 ? 1 : -1;
-  applyGoalieSave(user, world.puck, 0.7, end * GOAL_LINE_X - end * 0.8, hand === "glove", false, hand === "blocker");
+  applyGoalieSave(
+    user,
+    world.puck,
+    0.7,
+    end * GOAL_LINE_X - end * 0.8,
+    hand === "glove",
+    false,
+    hand === "blocker",
+  );
   user.poke = 0;
   if (shootoutUserGoalie(user)) failShootoutGoaliePoke(user);
 }
@@ -21617,11 +21914,7 @@ function skatePeriodEndContact(
     if (!yHit) armSkillStickHit(user, act, false);
     finishSkillStickHit(user, yHit);
   }
-  if (
-    world.puck.owner !== user.id &&
-    (act.xEdge || act.xTap) &&
-    world.lastShoot !== world.time
-  ) {
+  if (world.puck.owner !== user.id && (act.xEdge || act.xTap) && world.lastShoot !== world.time) {
     user.poke = Math.max(user.poke, 0.34);
     if (user.kind === "goalie") armUserGoaliePokePose(user);
   }
@@ -22051,7 +22344,12 @@ const GOALIE_ABSORB_STRIKE = 1.7;
  * Absorb, knockout, and the get-up after that stay hittable.
  * Referee struck falls at REF_CHECK_RATE, so the same real-time lock is a larger drop.
  */
-function checkRecoverImmune(struck: number, tumble: number, goalie: boolean, ref: boolean): boolean {
+function checkRecoverImmune(
+  struck: number,
+  tumble: number,
+  goalie: boolean,
+  ref: boolean,
+): boolean {
   if (struck <= 0) return false;
   const open = tumble !== 0 ? TUMBLE_STRIKE : goalie ? GOALIE_ABSORB_STRIKE : ABSORB_STRIKE;
   const rate = ref ? REF_CHECK_RATE : 1;
@@ -22062,7 +22360,10 @@ function checkRecoverImmune(struck: number, tumble: number, goalie: boolean, ref
  * Live names for a checked body. Same windows as a skater:
  * absorb (tumble 0, struck above 0.2), knockout, then recover.
  */
-export function checkedCyclePose(struck: number, tumble: number): "absorb" | "knockout" | "recover" | null {
+export function checkedCyclePose(
+  struck: number,
+  tumble: number,
+): "absorb" | "knockout" | "recover" | null {
   if (tumble !== 0 && struck > 0.1) {
     const u = Math.min(1, Math.max(0, 1 - struck / TUMBLE_STRIKE));
     return u >= TUMBLE_UP ? "recover" : "knockout";
@@ -22755,7 +23056,10 @@ function bowlUserChecks(): void {
     for (const s of world.skaters) {
       if (s.side === userSide || s.id === world.userId) continue;
       if (s.kind === "goalie" && !ui.checkGoalies) continue;
-      if (userCheckSkaters.has(s.id) || checkRecoverImmune(s.struck, s.tumble, s.kind === "goalie", false))
+      if (
+        userCheckSkaters.has(s.id) ||
+        checkRecoverImmune(s.struck, s.tumble, s.kind === "goalie", false)
+      )
         continue;
       const dx = s.x - f.x;
       const dz = s.z - f.z;
@@ -23139,6 +23443,43 @@ function inCageVolume(x: number, z: number, y: number, side: 1 | -1): boolean {
   if (depth <= 0.02) return false;
   const along = (x - mouth) * side;
   return along > 0 && along < depth && Math.abs(z) < GOAL_W / 2 && y < GOAL_H;
+}
+
+/** Whole puck past the goal line, between the posts, and not through the back of the net. Over the bar is not in. */
+function puckFullyInNet(x: number, y: number, z: number): boolean {
+  if (y > GOAL_H + CROSSBAR_R + PUCK_R) return false;
+  if (Math.abs(z) >= GOAL_W / 2 - PUCK_R) return false;
+  for (const side of [1, -1] as const) {
+    const along = (x - side * GOAL_LINE_X) * side;
+    if (along <= PUCK_R) continue;
+    const depth = cageDepthAt(z, 0);
+    if (depth > 0.08 && along < depth + PUCK_R) return true;
+  }
+  return false;
+}
+
+/** Still up in the crossbar, where containment must not pin the fall. */
+function atCrossbarOrAbove(y: number): boolean {
+  return y >= GOAL_H - CROSSBAR_R - PUCK_R;
+}
+
+/**
+ * Already in the net. Gravity stays on the step that called this.
+ * Horizontal speed bleeds off lightly. The ice (the cage floor) stops it.
+ */
+function dropInsideNet(puck: Puck, dt: number): void {
+  if (puck.owner !== null) return;
+  if (!puckFullyInNet(puck.x, puck.y, puck.z)) return;
+  if (puck.y <= PUCK_Y) {
+    puck.y = PUCK_Y;
+    puck.vx = 0;
+    puck.vy = 0;
+    puck.vz = 0;
+    return;
+  }
+  const damp = Math.exp(-1.2 * dt);
+  puck.vx *= damp;
+  puck.vz *= damp;
 }
 
 // Outward speed at or under this is drift along the glass, not a new bounce.
@@ -23619,196 +23960,6 @@ function writeRebound(puck: Puck, vx: number, vy: number, vz: number, cap: numbe
   puck.vz = v.vz;
 }
 
-type IronFate = "in" | "back" | "out" | "lodge" | "goalie";
-
-function ironPostSide(zHit: number): "near" | "far" {
-  const near = Math.sign(shotReleaseZ) || Math.sign(zHit) || 1;
-  return Math.sign(zHit || near) === near ? "near" : "far";
-}
-
-/** Near-post shots stay out only on the goal line itself, or behind it. */
-function nearPostOnlyOut(): boolean {
-  return shotBelowLine || shotFromLine < 0.8;
-}
-
-function dampTopCorner(puck: Puck, side: 1 | -1, zHit: number, cap: number): void {
-  const keep = cap * 0.3;
-  const outZ = Math.sign(zHit) || 1;
-  const vy = Math.min(keep * 0.1, Math.max(0, puck.vy) * 0.15);
-  writeRebound(puck, -side * keep * 0.7, vy, outZ * keep * 0.25, keep);
-}
-
-function lodgeMesh(puck: Puck, side: 1 | -1, where: "shelf" | "near" | "side", cap: number): void {
-  const mouth = side * GOAL_LINE_X;
-  const hw = GOAL_W / 2;
-  const near = Math.sign(shotReleaseZ) || Math.sign(puck.z) || 1;
-  if (where === "shelf") {
-    puck.x = mouth + side * 0.2;
-    puck.y = GOAL_H * 0.84;
-    puck.z = near * hw * 0.42;
-    meshRestShelf = true;
-    meshRestY = puck.y;
-    meshRestUntil = world.time + 2.4;
-  } else {
-    const y =
-      where === "near"
-        ? Math.max(PUCK_Y + 0.08, Math.min(GOAL_H * 0.7, puck.y || GOAL_H * 0.5))
-        : Math.max(PUCK_Y + 0.05, Math.min(GOAL_H * 0.45, puck.y));
-    const zz = near * (hw - 0.07);
-    const depth = Math.max(0.12, cageDepthAt(Math.min(Math.abs(zz), hw - 0.02), Math.min(y, GOAL_H)));
-    puck.x = mouth + side * Math.max(0.1, depth * 0.55);
-    puck.y = y;
-    puck.z = zz;
-    meshRestShelf = false;
-    meshRestUntil = -1;
-  }
-  writeRebound(puck, side * cap * 0.03, -cap * 0.02, 0, Math.max(0.02, cap * 0.08));
-}
-
-function dropOnGoalie(puck: Puck, side: 1 | -1, cap: number): boolean {
-  const g = defendingGoalie(side);
-  if (!g) return false;
-  const mouth = side * GOAL_LINE_X;
-  const hw = GOAL_W / 2;
-  if (Math.hypot(g.x - (mouth - side * 0.7), g.z) > CREASE_R + 1.4) return false;
-  puck.z = Math.max(-hw + 0.12, Math.min(hw - 0.12, g.z));
-  puck.x = g.x + side * 0.22;
-  if ((puck.x - mouth) * side < 0.06) puck.x = mouth + side * 0.14;
-  puck.y = 1.08;
-  writeRebound(puck, side * cap * 0.16, -cap * 0.1, 0, cap * 0.28);
-  return true;
-}
-
-function settleFarPostBar(puck: Puck, side: 1 | -1, zHit: number, cap: number): void {
-  const hw = GOAL_W / 2;
-  const mouth = side * GOAL_LINE_X;
-  puck.x = mouth + side * 0.02;
-  puck.y = GOAL_H - 0.01;
-  puck.z = Math.max(-hw + 0.05, Math.min(hw - 0.05, zHit - Math.sign(zHit || 1) * 0.06));
-  if (simRand() < 0.55) {
-    lodgeMesh(puck, side, simRand() < 0.5 ? "shelf" : "near", cap);
-    return;
-  }
-  dampTopCorner(puck, side, zHit, cap);
-}
-
-function rollIronFate(kind: "post" | "bar", zHit: number, yHit: number): IronFate {
-  const very = shotSharp >= 0.72 || shotBelowLine;
-  if (kind === "post" && yHit <= GOAL_H * (2 / 3)) {
-    if (ironPostSide(zHit) === "near" && nearPostOnlyOut()) return "out";
-    if (ironPostSide(zHit) === "far" && very) return simRand() < 0.5 ? "in" : "out";
-  }
-  const r = simRand();
-  if (kind === "bar") {
-    if (r < 0.2) return "goalie";
-    if (r < 0.48) return "in";
-    if (r < 0.72) return "lodge";
-    if (r < 0.86) return "back";
-    return "out";
-  }
-  if (r < 0.4) return "in";
-  if (r < 0.68) return "lodge";
-  if (r < 0.84) return "back";
-  return "out";
-}
-
-function applyShotIron(
-  puck: Puck,
-  side: 1 | -1,
-  kind: "post" | "bar",
-  zHit: number,
-  yHit: number,
-): void {
-  shotIron = null;
-  ironStanceEnd = side;
-  ironStanceT = world.time;
-  const mouth = side * GOAL_LINE_X;
-  const hw = GOAL_W / 2;
-  const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
-  const topFar =
-    kind === "post" &&
-    shotSharp > 0.35 &&
-    ironPostSide(zHit) === "far" &&
-    yHit > GOAL_H * (2 / 3);
-  if (topFar) {
-    if (useGame.getState().clockMode === "drill") {
-      ironResolved = "in";
-      noteDrillPipe();
-    }
-    settleFarPostBar(puck, side, zHit, cap);
-    return;
-  }
-  // The seal is the slide. A late, short, or wrong-side attempt still meets
-  // the iron and keeps this roll. Standing still does not pick another fate.
-  const fate = rollIronFate(kind, zHit, yHit);
-  if (useGame.getState().clockMode === "drill") {
-    ironResolved = fate === "back" || fate === "out" ? fate : "in";
-    noteDrillPipe();
-  }
-  if (fate === "goalie" && dropOnGoalie(puck, side, cap)) return;
-  if (fate === "lodge" || fate === "goalie") {
-    lodgeMesh(puck, side, kind === "bar" || yHit > GOAL_H * 0.55 ? "shelf" : "side", cap);
-    return;
-  }
-  const spH = Math.hypot(puck.vx, puck.vz);
-  const keep = cap * (fate === "back" ? 0.4 : fate === "out" ? 0.34 : 0.48);
-  if (fate === "back") {
-    puck.x = mouth - side * 0.22;
-    puck.z = kind === "post" ? zHit : Math.max(-hw + 0.08, Math.min(hw - 0.08, zHit));
-    puck.y = kind === "bar" ? GOAL_H + 0.02 : Math.max(PUCK_Y, Math.min(yHit, GOAL_H - 0.08));
-    const ux = spH > 1e-4 ? -puck.vx / spH : -side;
-    const uz = spH > 1e-4 ? -puck.vz / spH : 0;
-    const vy = kind === "bar" ? Math.max(0, -Math.min(0, puck.vy)) * 0.08 : Math.max(0, puck.vy) * 0.04;
-    writeRebound(puck, ux * keep, vy, uz * keep, cap);
-    return;
-  }
-  if (fate === "out") {
-    if (kind === "bar") {
-      puck.x = mouth - side * 0.1;
-      puck.y = GOAL_H + CROSSBAR_R + PUCK_R + 0.1;
-      puck.z = Math.max(-hw + 0.08, Math.min(hw - 0.08, zHit));
-      writeRebound(puck, -side * keep * 0.22, keep * 0.7, puck.vz * 0.2, cap);
-      return;
-    }
-    const outward = Math.sign(zHit) || 1;
-    puck.x = mouth - side * 0.16;
-    puck.z = zHit + outward * 0.3;
-    puck.y = Math.max(PUCK_Y, Math.min(yHit, GOAL_H - 0.1));
-    writeRebound(
-      puck,
-      -side * keep * 0.28,
-      Math.min(Math.abs(puck.vy) * 0.1, keep * 0.12),
-      outward * keep * 0.92,
-      cap,
-    );
-    return;
-  }
-  if (kind === "bar") {
-    puck.x = mouth + side * 0.14;
-    puck.y = GOAL_H - 0.12;
-    puck.z = Math.max(-(hw - 0.16), Math.min(hw - 0.16, zHit));
-    writeRebound(
-      puck,
-      side * Math.min(keep, Math.abs(puck.vx) * 0.5),
-      -Math.min(keep * 0.22, cap * 0.12),
-      puck.vz * 0.22,
-      cap,
-    );
-    return;
-  }
-  const inward = -Math.sign(zHit) || 1;
-  puck.x = mouth + side * 0.14;
-  puck.z = zHit + inward * 0.2;
-  puck.y = Math.max(PUCK_Y + 0.02, Math.min(yHit, GOAL_H - 0.12));
-  writeRebound(
-    puck,
-    side * Math.min(cap, Math.abs(puck.vx) * 0.5),
-    Math.min(Math.max(0, puck.vy), cap * 0.08),
-    inward * Math.min(keep * 0.2, cap * 0.12),
-    cap,
-  );
-}
-
 function drillReboundNet(puck: Puck): void {
   if (useGame.getState().clockMode !== "drill" || puck.owner !== null) return;
   const soft = drillScoreSoft(puck);
@@ -23847,8 +23998,10 @@ function drillReboundNet(puck: Puck): void {
       puck.y > GOAL_H - 0.02 &&
       puck.y < GOAL_H + 0.45
     ) {
-      puck.y = GOAL_H - 0.05;
-      if (puck.vy > 0) puck.vy = soft ? -Math.min(0.4, puck.vy * 0.08) : -puck.vy * 0.5;
+      if (!(puckFullyInNet(puck.x, puck.y, puck.z) && atCrossbarOrAbove(puck.y))) {
+        puck.y = GOAL_H - 0.05;
+        if (puck.vy > 0) puck.vy = soft ? -Math.min(0.4, puck.vy * 0.08) : -puck.vy * 0.5;
+      }
     }
     for (const zPost of [hw, -hw]) {
       const dx = puck.x - mouth;
@@ -23956,15 +24109,13 @@ function cageZone(side: 1 | -1, x: number, y: number, z: number): CageZone {
 }
 
 /** True when the segment would pass through the twine or the bottom pipe. The mouth stays open. */
-function shellCrossing(
-  prev: CageZone,
-  next: CageZone,
-): boolean {
+function shellCrossing(prev: CageZone, next: CageZone): boolean {
   if (prev === next) return false;
   const back = (z: CageZone) => z === "behind" || z === "wide";
   if (prev === "in" && back(next)) return true;
   if (next === "in" && back(prev)) return true;
-  if ((prev === "behind" && next === "front") || (prev === "front" && next === "behind")) return true;
+  if ((prev === "behind" && next === "front") || (prev === "front" && next === "behind"))
+    return true;
   if ((prev === "over" && next === "in") || (prev === "in" && next === "over")) return true;
   return false;
 }
@@ -24015,6 +24166,11 @@ function holdOffShell(
   const hw = GOAL_W / 2;
   const along0 = (x - mouth) * side;
   if (roof) {
+    // Inside and still at the bar: do not pin y. Upward speed drops off so gravity can finish.
+    if (fromInside && puckFullyInNet(x, y, z) && atCrossbarOrAbove(y)) {
+      if (puck.vy > 0) puck.vy = 0;
+      return;
+    }
     puck.y = fromInside ? GOAL_H - 0.05 : Math.max(puck.y, GOAL_H + 0.06);
     const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
     const vy = fromInside ? Math.min(0, puck.vy) : Math.max(0, puck.vy);
@@ -24041,7 +24197,8 @@ function holdOffShell(
   }
   puck.x = mouth + side * along;
   puck.z = zz;
-  if (y > PUCK_Y && y < GOAL_H) puck.y = y;
+  const inside = puckFullyInNet(x, y, z);
+  if (!inside && y > PUCK_Y && y < GOAL_H) puck.y = y;
   const nx = side * n.na;
   const nz = n.nz;
   const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
@@ -24053,15 +24210,36 @@ function holdOffShell(
       vx -= 1.22 * vn * nx;
       vz -= 1.22 * vn * nz;
     }
+    if (inside) {
+      puck.vx = vx;
+      puck.vz = vz;
+      return;
+    }
     const absorb = meshAbsorbShot || (!soft && shotAtThisNet(side));
-    writeRebound(puck, vx, Math.min(puck.vy, 0) * 0.3, vz, soft ? cap * 0.08 : absorb ? cap * 0.25 : cap * 0.45);
+    writeRebound(
+      puck,
+      vx,
+      Math.min(puck.vy, 0) * 0.3,
+      vz,
+      soft ? cap * 0.08 : absorb ? cap * 0.25 : cap * 0.45,
+    );
   } else if (vn < 0) {
     vx -= 1.22 * vn * nx;
     vz -= 1.22 * vn * nz;
     if (n.na > 0.45 && vx * side < 0) vx -= vx * side * side;
+    if (inside) {
+      puck.vx = vx;
+      puck.vz = vz;
+      return;
+    }
     writeRebound(puck, vx, puck.vy * 0.25, vz, soft ? cap * 0.08 : cap * 0.4);
   } else {
     if (n.na > 0.45 && vx * side < 0) vx -= vx * side * side;
+    if (inside) {
+      puck.vx = vx;
+      puck.vz = vz;
+      return;
+    }
     writeRebound(puck, vx, puck.vy * 0.25, vz, soft ? cap * 0.08 : cap * 0.4);
   }
 }
@@ -24188,7 +24366,13 @@ function sealCageShell(
     const prevPast = prev === "behind" || (py <= GOAL_H + 0.04 && alongPastLimit(side, px, py, pz));
     const lowIron = y <= BASE_IRON_Y || py <= BASE_IRON_Y;
     // Roof and mouth entries stay on the old crossing. This only closes the back iron.
-    if (lowIron && next === "in" && prev !== "front" && prev !== "over" && (originBehind || prevPast)) {
+    if (
+      lowIron &&
+      next === "in" &&
+      prev !== "front" &&
+      prev !== "over" &&
+      (originBehind || prevPast)
+    ) {
       sealLowBehind(puck, side, prevX, prevZ, x, y, z, soft);
       return true;
     }
@@ -24228,13 +24412,68 @@ function sealCageShell(
       }
     }
     if (next === "front" || next === "over") originBehind = false;
-    else if (next === "behind" || (y <= GOAL_H + 0.04 && alongPastLimit(side, x, y, z))) originBehind = true;
+    else if (next === "behind" || (y <= GOAL_H + 0.04 && alongPastLimit(side, x, y, z)))
+      originBehind = true;
     prev = next;
     px = x;
     py = y;
     pz = z;
   }
   return false;
+}
+
+/**
+ * Iron cylinder. n points from the axis out to the contact.
+ * Approaching velocity reflects as v - (1+e) (v·n) n. e is the ice bounce
+ * (0.32, or 0.08 while a drill score is still soft). Drag stays on the step.
+ * The puck is left on the surface. A later crossing of the goal line scores.
+ */
+function reflectCylinder(
+  puck: Puck,
+  side: 1 | -1,
+  x: number,
+  y: number,
+  z: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  rest: number,
+  shot: boolean,
+): void {
+  const vn = puck.vx * nx + puck.vy * ny + puck.vz * nz;
+  if (vn < 0) {
+    const pull = (1 + rest) * vn;
+    puck.vx -= pull * nx;
+    puck.vy -= pull * ny;
+    puck.vz -= pull * nz;
+  }
+  const skin = 0.002;
+  puck.x = x + nx * skin;
+  puck.y = y + ny * skin;
+  puck.z = z + nz * skin;
+  // Already inside: the top of the mouth is solid. An outward run that
+  // would still be at the bar when it reaches the goal line stays in and drops.
+  const mouth = side * GOAL_LINE_X;
+  const along = (puck.x - mouth) * side;
+  const depth = cageDepthAt(puck.z, 0);
+  const vOut = -puck.vx * side;
+  if (
+    along > PUCK_R &&
+    Math.abs(puck.z) < GOAL_W / 2 - PUCK_R &&
+    depth > 0.08 &&
+    along < depth + PUCK_R &&
+    vOut > 1e-4
+  ) {
+    const t = along / vOut;
+    const yExit = puck.y + puck.vy * t - 6 * t * t;
+    if (yExit >= GOAL_H - 0.04) puck.vx = Math.max(0, puck.vx * side) * side;
+  }
+  shotIron = null;
+  if (shot) {
+    ironStanceEnd = side;
+    ironStanceT = world.time;
+  }
+  noteDrillPipe();
 }
 
 function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number): void {
@@ -24288,79 +24527,39 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
         goalieBankLive = false;
         return;
       }
-      if (world.goalieShot === "out" && goalieShotSide(side)) {
-        kickGoalieMiss(puck, side, zPost, false);
-        return;
-      }
+      const yContact = sweptHit && swept ? yHit : puck.y;
       const goingIn = (puck.x - prevX) * side > 0 && puck.vx * side > 0.2;
-      const topCorner = yHit > GOAL_H * 0.62 && yHit < GOAL_H + 0.12;
-      if ((endpoint || sweptHit) && topCorner && !soft) {
-        const cap0 = Math.hypot(puck.vx, puck.vy, puck.vz);
-        const yUse = Math.max(PUCK_Y, Math.min(yHit, GOAL_H - 0.02));
-        const sharpFar = shotSharp > 0.35 && ironPostSide(zPost) === "far";
-        if (!steppingGhost && shotHere && goingIn && sharpFar) {
-          if (!tryDefendPost(puck, side, zPost, yUse)) applyShotIron(puck, side, "post", zPost, yUse);
-        } else {
-          dampTopCorner(puck, side, zPost, cap0);
-          puck.x = mouth - side * 0.1;
-          puck.y = yUse;
-          puck.z = zPost - Math.sign(zPost || 1) * 0.08;
-        }
-        return;
-      }
       const farPostEarly =
         world.lastShotCornerSide !== 0 && Math.sign(zPost) !== Math.sign(world.lastShotCornerSide);
       if (
+        yContact < GOAL_H &&
         !steppingGhost &&
         sweptHit &&
         prevDist > pr &&
         goingIn &&
-        yHit < GOAL_H + 0.02 &&
         !(cornerSnipeLive() && farPostEarly) &&
         shotHere
       ) {
-        if (!tryDefendPost(puck, side, zPost, Math.max(PUCK_Y, Math.min(yHit, GOAL_H - 0.08)))) {
-          applyShotIron(puck, side, "post", zPost, Math.max(PUCK_Y, Math.min(yHit, GOAL_H - 0.08)));
-        }
-        return;
+        if (tryDefendPost(puck, side, zPost, Math.max(PUCK_Y, Math.min(yContact, GOAL_H - 0.08))))
+          return;
       }
-      noteDrillPipe();
-      if (!endpoint || dist < 1e-6) continue;
-      const nx = dx / dist;
-      const nz = dz / dist;
-      const legacyIn = Math.sign(puck.vx) === side && puck.y < GOAL_H - 0.05;
-      const insideEdge = Math.abs(puck.z) <= hw + 0.02;
-      const farPost =
-        world.lastShotCornerSide !== 0 && Math.sign(zPost) !== Math.sign(world.lastShotCornerSide);
-      const snipeNear = cornerSnipeLive() && !farPost && nearPostOnlyOut();
-      const towardOpening =
-        (cornerSnipeLive() && farPost) ||
-        (!snipeNear && (-Math.sign(zPost) * puck.vz > 0.12 || insideEdge));
-      if (legacyIn && towardOpening && world.whistle !== "offside") {
-        const inward = -Math.sign(zPost) || 1;
-        puck.z = zPost + inward * 0.1;
-        puck.x = mouth + side * 0.1;
-        if (soft) {
-          puck.vx *= 0.08;
-          puck.vz *= 0.2;
-          puck.vy *= 0.4;
-        } else {
-          const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
-          writeRebound(
-            puck,
-            side * Math.min(cap, Math.abs(puck.vx) * 0.72),
-            puck.vy * 0.4,
-            inward * Math.min(cap * 0.2, Math.abs(puck.vz) * 0.25),
-            cap,
-          );
-        }
+      let cx: number;
+      let cz: number;
+      let nx: number;
+      let nz: number;
+      if (sweptHit && swept) {
+        cx = swept.x;
+        cz = swept.y;
+        nx = swept.nx;
+        nz = swept.ny;
       } else {
-        puck.x = mouth + nx * pr;
-        puck.z = zPost + nz * pr;
-        const b = bounce(puck.vx, puck.vz, -nx, -nz, soft ? 0.08 : 0.32);
-        puck.vx = b.vx;
-        puck.vz = b.vz;
+        nx = dx / dist;
+        nz = dz / dist;
+        cx = mouth + nx * pr;
+        cz = zPost + nz * pr;
       }
+      reflectCylinder(puck, side, cx, yContact, cz, nx, 0, nz, soft ? 0.08 : 0.32, shotHere);
+      return;
     }
 
     const onIce = puck.y <= BASE_IRON_Y || prevY <= BASE_IRON_Y;
@@ -24439,52 +24638,19 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
           : null;
       const barZ = barHit ? prevZ + (puck.z - prevZ) * barHit.t : 0;
       if (barHit && Math.abs(barZ) <= hw + 0.02) {
-        if (world.goalieShot === "out" && goalieShotSide(side)) {
-          kickGoalieMiss(puck, side, barZ, true);
-          return;
-        }
-        const goingIn = (puck.x - prevX) * side > 0;
-        const prevBar = Math.hypot(prevX - mouth, prevY - GOAL_H);
-        if (
-          !steppingGhost &&
-          prevBar > barRad &&
-          goingIn &&
-          puck.vx * side > 0.2 &&
-          !world.whistle &&
-          !cornerSnipeLive() &&
-          shotAtThisNet(side)
-        ) {
-          if (!tryDefendBar(puck, side, barZ)) applyShotIron(puck, side, "bar", barZ, GOAL_H);
-          return;
-        }
-        noteDrillPipe();
-        if (!soft && Math.abs(Math.abs(barZ) - hw) < 0.22) {
-          const cap0 = Math.hypot(puck.vx, puck.vy, puck.vz);
-          dampTopCorner(puck, side, barZ, cap0);
-          puck.x = mouth - side * 0.08;
-          puck.y = Math.min(GOAL_H - 0.03, Math.max(PUCK_Y, puck.y));
-          puck.z = Math.max(-hw + 0.05, Math.min(hw - 0.05, barZ));
-          return;
-        }
-        if (soft) {
-          puck.vy = Math.min(0.4, Math.abs(puck.vy) * 0.1);
-          puck.vx *= 0.15;
-          puck.vz *= 0.5;
-        } else if (barHit.ny < 0.08 && goingIn) {
-          const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
-          puck.x = mouth + side * 0.04;
-          puck.y = Math.min(barHit.y, GOAL_H - barRad - 0.012);
-          puck.z = barZ;
-          const vy = puck.vy > 0 ? -Math.min(puck.vy, cap) * 0.2 : puck.vy;
-          writeRebound(puck, puck.vx, vy, puck.vz, cap);
-        } else {
-          const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
-          puck.x = mouth + side * 0.06;
-          puck.y = GOAL_H + CROSSBAR_R + 0.1;
-          puck.z = barZ;
-          const up = Math.min(cap * 0.28, Math.abs(puck.vy) * 0.25 + cap * 0.08);
-          writeRebound(puck, side * Math.min(cap * 0.35, Math.abs(puck.vx) * 0.4), up, puck.vz * 0.7, cap);
-        }
+        reflectCylinder(
+          puck,
+          side,
+          barHit.x,
+          barHit.y,
+          barZ,
+          barHit.nx,
+          barHit.ny,
+          0,
+          soft ? 0.08 : 0.32,
+          !world.whistle && shotAtThisNet(side),
+        );
+        return;
       } else if (
         !soft &&
         along > 0.02 &&
@@ -24506,18 +24672,13 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
         const t = (mouth - prevX) / span;
         const zAt = prevZ + (puck.z - prevZ) * t;
         const yAt = prevY + (puck.y - prevY) * t;
-        if (shotIron.kind === "post") {
+        // At or above the bar the cylinder reflection already ran. Do not seat the puck in.
+        if (yAt < GOAL_H && shotIron.kind === "post") {
           const zPost = Math.sign(shotIron.z || 1) * hw;
-          if (Math.abs(zAt - zPost) <= 0.55 && yAt <= GOAL_H + 0.12) {
+          if (Math.abs(zAt - zPost) <= 0.55) {
             const yHit = Math.max(PUCK_Y, Math.min(yAt, GOAL_H - 0.1));
-            if (!tryDefendPost(puck, side, zPost, yHit))
-              applyShotIron(puck, side, "post", zPost, yHit);
-            return;
+            if (tryDefendPost(puck, side, zPost, yHit)) return;
           }
-        } else if (Math.abs(zAt) <= hw + 0.08 && yAt >= GOAL_H - 0.4 && yAt <= GOAL_H + 0.45) {
-          const zBar = Math.max(-hw + 0.2, Math.min(hw - 0.2, zAt));
-          if (!tryDefendBar(puck, side, zBar)) applyShotIron(puck, side, "bar", zBar, GOAL_H);
-          return;
         }
         shotIron = null;
       }
@@ -24532,7 +24693,14 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
         puck.z = zKeep;
         puck.x = mouth + side * Math.max(0.08, lim - 0.08);
         const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
-        if (puck.vx * side > 0) writeRebound(puck, -side * cap * 0.22, puck.vy * 0.2, puck.vz * 0.35, cap * 0.25);
+        if (puck.vx * side > 0) {
+          if (puckFullyInNet(puck.x, puck.y, puck.z)) {
+            puck.vx = -side * Math.min(cap, Math.abs(puck.vx)) * 0.22;
+            puck.vz *= 0.35;
+          } else {
+            writeRebound(puck, -side * cap * 0.22, puck.vy * 0.2, puck.vz * 0.35, cap * 0.25);
+          }
+        }
       }
     }
   }
@@ -24618,8 +24786,8 @@ function crowdWhistleBlocked(): boolean {
 
 /** Inelastic bounce. First contact kills most speed; later contacts keep a little more. */
 const CROWD_RESTITUTION = 0.16;
-const CROWD_FIRST_KEEP = 0.12;   // retain ~12% of speed on the initial hit
-const CROWD_LATER_KEEP = 0.40;
+const CROWD_FIRST_KEEP = 0.12; // retain ~12% of speed on the initial hit
+const CROWD_LATER_KEEP = 0.4;
 
 function reflectCrowd(
   vx: number,
@@ -24833,6 +25001,46 @@ function tickTopShelfFreeze(dt: number): boolean {
   return world.whistle === "frozen";
 }
 
+/** True when this point is inside a goalie's sampled part shapes. Same test equipmentHits uses. */
+function puckTouchesGoalieShape(x: number, y: number, z: number): boolean {
+  for (const s of world.skaters) {
+    if (s.kind !== "goalie") continue;
+    const shapes = s.goaliePartShapes;
+    if (shapes && shapes.length > 0 && goaliePartShapeHits(shapes, x, y, z)) return true;
+  }
+  return false;
+}
+
+/** 2.0 s loose, nearly stopped, and touching a goalie, then the same frozen whistle as the roof. */
+function tickFrozenPuck(dt: number): boolean {
+  if (
+    world.stoppage ||
+    world.faceoff ||
+    world.whistle ||
+    world.periodOver ||
+    world.shootout ||
+    periodEndLive()
+  ) {
+    puckStillT = 0;
+    return false;
+  }
+  const puck = world.puck;
+  const still =
+    puck.owner === null &&
+    Math.hypot(puck.vx, puck.vz) < PUCK_FROZEN_VH &&
+    puckTouchesGoalieShape(puck.x, puck.y, puck.z);
+  if (!still) {
+    puckStillT = 0;
+    return false;
+  }
+  puckStillT += dt;
+  // 120 steps of 1/60 sum to just under 2.0. That frame is the 2.0 s mark.
+  if (puckStillT < PUCK_FROZEN_S - 1e-4) return false;
+  puckStillT = 0;
+  startStoppage("frozen");
+  return world.whistle === "frozen";
+}
+
 function chooseCoverFaceoff(coverer: Skater | undefined): void {
   const puck = world.puck;
   let g = coverer && coverer.kind === "goalie" ? coverer : undefined;
@@ -24861,7 +25069,10 @@ function chooseCoverFaceoff(coverer: Skater | undefined): void {
   else world.faceZ = z >= 0 ? FACEOFF_SPOT_Z : -FACEOFF_SPOT_Z;
 }
 
-function startStoppage(kind: "goal" | "cover" | "offside" | "crowd" | "frozen", net?: 1 | -1): void {
+function startStoppage(
+  kind: "goal" | "cover" | "offside" | "crowd" | "frozen",
+  net?: 1 | -1,
+): void {
   // The period-end skate keeps moving. A whistle here would reset the period.
   if (periodEndLive()) return;
   // A shootout never whistles a cover. After the win, no new stoppage either.
@@ -25198,9 +25409,7 @@ function onBlockerSave(g: Skater, puckY: number, puckZ: number): boolean {
   const dz = puckZ - g.z;
   const blockerZ = blockerDir * 0.42 * scale;
   const pad =
-    Math.abs(dz - blockerZ) <= (home ? 0.15 : 0.1) &&
-    puckY > 0.2 &&
-    puckY < (home ? 0.7 : 0.58);
+    Math.abs(dz - blockerZ) <= (home ? 0.15 : 0.1) && puckY > 0.2 && puckY < (home ? 0.7 : 0.58);
   if (pad) return true;
   const toward = dz * blockerDir;
   return toward > 0 && goalieRaisedHandCovers(puckY, toward);
@@ -25372,15 +25581,20 @@ function onGloveSave(g: Skater, puckY: number, puckZ: number): boolean {
   const scale = home ? 1.22 : 0.88;
   const catcherDir = attackDir(g.side) > 0 ? -1 : 1;
   const gloveZ = catcherDir * 0.5 * scale;
-  const gloveR = home ? 0.2 : 0.12;
-  return Math.abs(puckZ - g.z - gloveZ) <= gloveR && puckY > 0.54 && puckY < (home ? 1.16 : 0.98);
+  // Upright catcher shell is inboard of this center, about 0.12–0.41 m, top near 1.33.
+  const uprightGlove = volumePose(g) === "goalieUprightGlove";
+  const gloveR = uprightGlove ? (home ? 0.5 : 0.33) : home ? 0.2 : 0.12;
+  const gloveTop = uprightGlove ? 1.35 : home ? 1.16 : 0.98;
+  return Math.abs(puckZ - g.z - gloveZ) <= gloveR && puckY > 0.54 && puckY < gloveTop;
 }
 
 /** Park a save on the sample that met the pads, glove, stick, or iron. */
 function seatPuckOnContact(puck: Puck, x: number, y: number, z: number): void {
   puck.x = x;
-  puck.y = y;
   puck.z = z;
+  // Already in the net and still at the crossbar. Leave y so the step can drop it.
+  if (puckFullyInNet(x, y, z) && atCrossbarOrAbove(y)) return;
+  puck.y = y;
 }
 
 /**
@@ -25461,9 +25675,7 @@ function applyGoalieSave(
     const slot = g.z === 0 ? (simRand() < 0.5 ? 1 : -1) : -Math.sign(g.z);
     const oneT = world.lastShotOneTimer && otZone === "oz";
     const juicy =
-      oneT ||
-      world.reboundN >= 1 ||
-      (g.side === "away" ? simRand() < 0.72 : simRand() < 0.38);
+      oneT || world.reboundN >= 1 || (g.side === "away" ? simRand() < 0.72 : simRand() < 0.38);
     puck.owner = null;
     world.coverT = 0;
     world.reboundN += 1;
@@ -25493,62 +25705,66 @@ function applyGoalieSave(
       puck.vy = plan.vy;
       puck.vz = plan.vz;
     } else {
-    const roll = simRand();
-    let kind: "muffled" | "long" | "juicy" = "juicy";
-    if (juicy && (oneT || world.reboundN >= 2))
-      kind = roll < 0.2 ? "muffled" : roll < 0.52 ? "long" : "juicy";
-    else if (juicy) kind = roll < 0.3 ? "muffled" : roll < 0.62 ? "long" : "juicy";
-    else kind = roll < 0.58 ? "muffled" : "long";
-    world.reboundSoft = kind === "muffled";
-    g.coverPose = Math.max(g.coverPose, kind === "juicy" ? 0.72 : kind === "muffled" ? 0.58 : 0.4);
-    g.stun = Math.max(g.stun, kind === "juicy" ? 0.42 : kind === "muffled" ? 0.2 : 0.28);
-    g.lPad = Math.max(g.lPad, kind === "muffled" ? 0.62 : 0.48);
-    g.rPad = Math.max(g.rPad, kind === "muffled" ? 0.62 : 0.48);
-    if (kind === "muffled") {
-      puck.y = PUCK_Y + 0.02 + simRand() * 0.06;
-      puck.vy = 0.08 + simRand() * 0.28;
-      puck.vx = out * (0.28 + simRand() * 0.7);
-      puck.vz = (simRand() - 0.5) * 0.7;
-    } else if (kind === "long") {
-      puck.y = Math.max(puck.y, 0.22 + simRand() * 0.28);
-      puck.vy = 0.9 + simRand() * 1.3;
-      puck.vx = out * (5.6 + simRand() * 4.6);
-      puck.vz = slot * (1.1 + simRand() * 2.8);
-    } else {
-      const shooter = world.lastShooter !== null ? world.skaters[world.lastShooter] : undefined;
-      const far = world.lastShotOneTimer && otZone === "oz" && world.lastShotDist > 12.2;
-      const clutter = otZone === "oz" && shooter && world.lastShotOneTimer ? defendersInLane(shooter) : 0;
-      const feed = far || clutter > 0;
-      let mate: Skater | undefined;
-      if (feed && shooter) {
-        let best = 99;
-        for (const s of world.skaters) {
-          if (s.side !== shooter.side || s.kind === "goalie" || s.id === shooter.id) continue;
-          if ((s.x - g.x) * out < 1.1) continue;
-          const d = Math.hypot(s.x - g.x, s.z - g.z);
-          if (d < best && d < 8) {
-            best = d;
-            mate = s;
+      const roll = simRand();
+      let kind: "muffled" | "long" | "juicy" = "juicy";
+      if (juicy && (oneT || world.reboundN >= 2))
+        kind = roll < 0.2 ? "muffled" : roll < 0.52 ? "long" : "juicy";
+      else if (juicy) kind = roll < 0.3 ? "muffled" : roll < 0.62 ? "long" : "juicy";
+      else kind = roll < 0.58 ? "muffled" : "long";
+      world.reboundSoft = kind === "muffled";
+      g.coverPose = Math.max(
+        g.coverPose,
+        kind === "juicy" ? 0.72 : kind === "muffled" ? 0.58 : 0.4,
+      );
+      g.stun = Math.max(g.stun, kind === "juicy" ? 0.42 : kind === "muffled" ? 0.2 : 0.28);
+      g.lPad = Math.max(g.lPad, kind === "muffled" ? 0.62 : 0.48);
+      g.rPad = Math.max(g.rPad, kind === "muffled" ? 0.62 : 0.48);
+      if (kind === "muffled") {
+        puck.y = PUCK_Y + 0.02 + simRand() * 0.06;
+        puck.vy = 0.08 + simRand() * 0.28;
+        puck.vx = out * (0.28 + simRand() * 0.7);
+        puck.vz = (simRand() - 0.5) * 0.7;
+      } else if (kind === "long") {
+        puck.y = Math.max(puck.y, 0.22 + simRand() * 0.28);
+        puck.vy = 0.9 + simRand() * 1.3;
+        puck.vx = out * (5.6 + simRand() * 4.6);
+        puck.vz = slot * (1.1 + simRand() * 2.8);
+      } else {
+        const shooter = world.lastShooter !== null ? world.skaters[world.lastShooter] : undefined;
+        const far = world.lastShotOneTimer && otZone === "oz" && world.lastShotDist > 12.2;
+        const clutter =
+          otZone === "oz" && shooter && world.lastShotOneTimer ? defendersInLane(shooter) : 0;
+        const feed = far || clutter > 0;
+        let mate: Skater | undefined;
+        if (feed && shooter) {
+          let best = 99;
+          for (const s of world.skaters) {
+            if (s.side !== shooter.side || s.kind === "goalie" || s.id === shooter.id) continue;
+            if ((s.x - g.x) * out < 1.1) continue;
+            const d = Math.hypot(s.x - g.x, s.z - g.z);
+            if (d < best && d < 8) {
+              best = d;
+              mate = s;
+            }
           }
         }
+        if (mate) {
+          const dx = mate.x - puck.x;
+          const dz = mate.z - puck.z;
+          const d = Math.hypot(dx, dz) || 1;
+          puck.vy = 2.4 + simRand() * 2.6;
+          puck.vx = (dx / d) * (4.4 + simRand() * 2.2) + out * 0.8;
+          puck.vz = (dz / d) * (4.4 + simRand() * 2.2);
+        } else if (feed) {
+          puck.vy = 2.8 + simRand() * 2.8;
+          puck.vx = out * (2.2 + simRand() * 3.4);
+          puck.vz = slot * (0.8 + simRand() * 2.6);
+        } else {
+          puck.vy = 3.4 + simRand() * 3.2;
+          puck.vx = out * (0.8 + simRand() * 2.4);
+          puck.vz = slot * (0.6 + simRand() * 2.2) + (simRand() - 0.5) * 1.8;
+        }
       }
-      if (mate) {
-        const dx = mate.x - puck.x;
-        const dz = mate.z - puck.z;
-        const d = Math.hypot(dx, dz) || 1;
-        puck.vy = 2.4 + simRand() * 2.6;
-        puck.vx = (dx / d) * (4.4 + simRand() * 2.2) + out * 0.8;
-        puck.vz = (dz / d) * (4.4 + simRand() * 2.2);
-      } else if (feed) {
-        puck.vy = 2.8 + simRand() * 2.8;
-        puck.vx = out * (2.2 + simRand() * 3.4);
-        puck.vz = slot * (0.8 + simRand() * 2.6);
-      } else {
-        puck.vy = 3.4 + simRand() * 3.2;
-        puck.vx = out * (0.8 + simRand() * 2.4);
-        puck.vz = slot * (0.6 + simRand() * 2.2) + (simRand() - 0.5) * 1.8;
-      }
-    }
     }
   } else {
     if (shootoutBlocksPuckPlay() || goalieClaimBlocked()) return;
@@ -25737,11 +25953,24 @@ function equipmentHits(g: Skater, x: number, y: number, z: number): boolean {
   const creaseDepth = Math.abs(g.x - end * GOAL_LINE_X);
   const xTol = Math.max(0.62, creaseDepth + 0.18);
   if (Math.abs(x - g.x) > xTol) return false;
+  const shapes = g.goaliePartShapes;
+  if (shapes && shapes.length > 0) return goaliePartShapeHits(shapes, x, y, z);
   if (
     Math.abs(x - g.x) < GOALIE_TORSO_HALF_X &&
     Math.abs(z - g.z) < GOALIE_TORSO_HALF_Z &&
     y < GOAL_H - GOALIE_TORSO_TOP_INSET &&
     y > GOALIE_TORSO_MIN_Y
+  )
+    return true;
+  const upperPose = volumePose(g);
+  if (
+    (upperPose === "goalieUpright" ||
+      upperPose === "goalieUprightGlove" ||
+      upperPose === "goalieUprightBlocker") &&
+    Math.abs(x - g.x) < GOALIE_TORSO_HALF_X + 0.08 &&
+    Math.abs(z - g.z) < GOALIE_TORSO_HALF_Z + 0.06 &&
+    y < GOAL_H + 0.18 &&
+    y > 0.9
   )
     return true;
   const blade = stickBlade(g);
@@ -25812,7 +26041,6 @@ function tryGoalieSweep(puck: Puck, prevX: number, prevZ: number, prevY: number)
   if (spd < 1.4) return false;
   for (const g of world.skaters) {
     if (g.kind !== "goalie") continue;
-    if (stickBackLive(goalieOwnEnd(g))) continue;
     if (world.lastPasser === g.id && world.time - world.lastPass < 1.05) continue;
     const n = Math.max(6, Math.min(16, Math.ceil(spd * 0.4)));
     for (let i = 0; i <= n; i++) {
@@ -25890,8 +26118,7 @@ function tryDefendPost(puck: Puck, side: 1 | -1, zPost: number, yHit: number): b
   }
   if (shotLaneScreen() && simRand() < 0.12) return false;
   if (shotWasDeflected() && simRand() < 0.18) return false;
-  if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4)
-    return false;
+  if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4) return false;
   if (cpuSaveMiss(g, yHit, zPost)) return false;
   const mouth = side * GOAL_LINE_X;
   seatPuckOnContact(puck, mouth, yHit, zPost);
@@ -25901,62 +26128,6 @@ function tryDefendPost(puck: Puck, side: 1 | -1, zPost: number, yHit: number): b
     g.side === "home" ? 0.22 : 0.9,
     mouth - side * (0.55 + simRand() * 0.4),
     onGloveSave(g, yHit, zPost),
-  );
-  return true;
-}
-
-/**
- * Save attempt at the crossbar, before iron.
- * Same miss gates as tryDefendPost. The post's over-the-bar reject does not apply:
- * this call is the bar. A clear miss never reaches it. A miss here still hits iron.
- */
-function tryDefendBar(puck: Puck, side: 1 | -1, zBar: number): boolean {
-  if (deflectSaveWhiff()) return false;
-  const g = defendingGoalie(side);
-  if (!g || g.tumble !== 0 || g.struck > 0.45) return false;
-  if (world.lastPasser === g.id && world.time - world.lastPass < 1.05) return false;
-  const spot = barSaveAnchor(g, zBar);
-  if (Math.hypot(g.x - spot.x, g.z - spot.z) > 0.42) return false;
-  const yHit = GOAL_H;
-  const shooter = world.lastShooter !== null ? world.skaters[world.lastShooter] : undefined;
-  const rush = shooter ? rushCounts(shooter.side) : { attackers: 0, defenders: 1 };
-  const oddMan = world.lastShotOneTimer && rush.defenders === 0 && rush.attackers >= 2;
-  const farOt = world.lastShotOneTimer && world.lastShotDist > 12.2;
-  const clutterOt = !!(world.lastShotOneTimer && shooter && defendersInLane(shooter) > 0);
-  if (oddMan && otZone === "oz" && g.side === "away" && simRand() < 0.92) return false;
-  if (oddMan && otZone === "nz" && g.side === "away" && simRand() < 0.2) return false;
-  if (
-    g.side === "home" &&
-    shooter?.side === "away" &&
-    world.reboundN >= 1 &&
-    rush.defenders === 0
-  ) {
-    if (simRand() < (world.reboundN >= 2 ? 0.58 : 0.3)) return false;
-  }
-  if (
-    world.lastShotOneTimer &&
-    otZone === "oz" &&
-    !farOt &&
-    !clutterOt &&
-    world.lastOneTimerDanger > 0.48 &&
-    Math.abs(zBar - g.z) > 0.38 &&
-    simRand() < world.lastOneTimerDanger * 0.32
-  ) {
-    return false;
-  }
-  if (shotLaneScreen() && simRand() < 0.12) return false;
-  if (shotWasDeflected() && simRand() < 0.18) return false;
-  if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4)
-    return false;
-  if (cpuSaveMiss(g, yHit, zBar)) return false;
-  const mouth = side * GOAL_LINE_X;
-  seatPuckOnContact(puck, mouth, yHit, zBar);
-  applyGoalieSave(
-    g,
-    puck,
-    g.side === "home" ? 0.22 : 0.9,
-    mouth - side * (0.55 + simRand() * 0.4),
-    onGloveSave(g, yHit, zBar),
   );
   return true;
 }
@@ -26024,7 +26195,8 @@ function lineSaveRebound(g: Skater): number {
   const farOt = world.lastShotOneTimer && world.lastShotDist > 12.2;
   const clutterOt = !!(world.lastShotOneTimer && shooter && defendersInLane(shooter) > 0);
   let reboundChance = g.side === "home" ? 0.22 : 0.9;
-  if (world.lastShotOneTimer) reboundChance = oneTimerReboundChance(reboundChance, farOt || clutterOt, g.side);
+  if (world.lastShotOneTimer)
+    reboundChance = oneTimerReboundChance(reboundChance, farOt || clutterOt, g.side);
   return reboundChance;
 }
 
@@ -26067,7 +26239,6 @@ function trySave(puck: Puck, prevX: number, prevZ: number, prevY: number): boole
     if (puck.y > GOAL_H - 0.05 || Math.abs(puck.z) > GOAL_W / 2 - 0.04) continue;
     const g = defendingGoalie(side);
     if (!g) continue;
-    if (stickBackLive(side)) continue;
     if (world.lastPasser === g.id && world.time - world.lastPass < 1.05) return false;
 
     const at = mouthAt(prevX, prevY, prevZ, lineCrossX, lineCrossY, lineCrossZ, mouth);
@@ -26490,8 +26661,7 @@ function checkCover(dt: number, act: Actions): void {
       // No pass, shot, or saucer: whistle after 2 seconds of possession.
       // A, X, or Select held during that window adds 2 seconds to release.
       const playingPuck =
-        holder.side === "home" &&
-        ((!world.faceoffA && act.aDown) || act.xDown || act.viewDown);
+        holder.side === "home" && ((!world.faceoffA && act.aDown) || act.xDown || act.viewDown);
       if (playingPuck && goalieReleaseId !== holder.id && world.coverT - dt < COVER_HOLD) {
         goalieReleaseId = holder.id;
       }
@@ -26765,7 +26935,14 @@ function puckSettledInSkates(s: Skater, puck: Puck): boolean {
   return Math.hypot(puck.vx - s.vx, puck.vz - s.vz) < DEAD_PUCK;
 }
 
-function segmentPointDist(x0: number, z0: number, x1: number, z1: number, px: number, pz: number): number {
+function segmentPointDist(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  px: number,
+  pz: number,
+): number {
   const abx = x1 - x0;
   const abz = z1 - z0;
   const ab2 = abx * abx + abz * abz;
@@ -26863,13 +27040,11 @@ function tryArmedBoardOneTimer(puck: Puck, prevX: number, prevZ: number): boolea
   const sincePass = world.time - world.lastPass;
   // A live board pass outlives the 2.2s tape clock. The board cap is separate.
   if (sincePass < 0.04) return false;
-  if (
-    !(
-      world.lastShoot < world.lastPass &&
-      world.goalieSaveT < world.lastPass &&
-      world.lastHitTime < world.lastPass
-    )
-  ) {
+  if (!(
+    world.lastShoot < world.lastPass &&
+    world.goalieSaveT < world.lastPass &&
+    world.lastHitTime < world.lastPass
+  )) {
     return false;
   }
   // boardPassLoose is the rim, bank, carom, or a fast puck already on the wall.
@@ -26963,7 +27138,8 @@ function tryArmedBoardOneTimer(puck: Puck, prevX: number, prevZ: number): boolea
  * so the 0.55 m plate test never sees that arrival. Short window only.
  */
 function tryArmedReceiverOneTimer(puck: Puck, prevX: number, prevZ: number): boolean {
-  const bankFirst = boardPassIntent === "bank" && bankOtFirst >= 0 ? world.skaters[bankOtFirst] : undefined;
+  const bankFirst =
+    boardPassIntent === "bank" && bankOtFirst >= 0 ? world.skaters[bankOtFirst] : undefined;
   const named = world.lastPassTo !== null ? world.skaters[world.lastPassTo] : undefined;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
   // Unnamed rim or carom, after the glass: the passer can take the tight window.
@@ -26976,18 +27152,17 @@ function tryArmedReceiverOneTimer(puck: Puck, prevX: number, prevZ: number): boo
   // A new press after a miss keeps this window open. An old pass with an old arm does not.
   if (sincePass < 0.04 || puck.y >= 0.55) return false;
   if (sincePass > 2.2 && sinceArm > 2.2) return false;
-  if (
-    !(
-      world.lastShoot < world.lastPass &&
-      world.goalieSaveT < world.lastPass &&
-      world.lastHitTime < world.lastPass
-    )
-  ) {
+  if (!(
+    world.lastShoot < world.lastPass &&
+    world.goalieSaveT < world.lastPass &&
+    world.lastHitTime < world.lastPass
+  )) {
     return false;
   }
   if (!passer || passer.side !== "home") return false;
   if (shootoutBlocksPuckPlay()) return false;
-  if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShotReady(s))) return false;
+  if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShotReady(s)))
+    return false;
   if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
   const stepX = puck.x - prevX;
   const stepZ = puck.z - prevZ;
@@ -27031,13 +27206,11 @@ function tryArmedMeetOneTimer(puck: Puck, prevX: number, prevZ: number): boolean
   const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : sincePass;
   if (sincePass < 0.04 || puck.y >= 0.55) return false;
   if (sincePass > 2.2 && sinceArm > 2.2) return false;
-  if (
-    !(
-      world.lastShoot < world.lastPass &&
-      world.goalieSaveT < world.lastPass &&
-      world.lastHitTime < world.lastPass
-    )
-  ) {
+  if (!(
+    world.lastShoot < world.lastPass &&
+    world.goalieSaveT < world.lastPass &&
+    world.lastHitTime < world.lastPass
+  )) {
     return false;
   }
   if (shootoutBlocksPuckPlay()) return false;
@@ -27089,7 +27262,11 @@ export function setBoardPassIntent(kind: "rim" | "bank" | "carom" | null): void 
   boardPassIntent = kind;
 }
 
-function puckTravelDir(puck: Puck, prevX: number, prevZ: number): { ux: number; uz: number } | null {
+function puckTravelDir(
+  puck: Puck,
+  prevX: number,
+  prevZ: number,
+): { ux: number; uz: number } | null {
   const stepX = puck.x - prevX;
   const stepZ = puck.z - prevZ;
   const step = Math.hypot(stepX, stepZ);
@@ -27217,19 +27394,18 @@ function cancelOneTimerIfOpenIceMissed(puck: Puck, prevX: number, prevZ: number)
   if (periodEndLive()) return;
   const sincePass = world.time - world.lastPass;
   if (sincePass < 0.04) return;
-  if (
-    !(
-      world.lastShoot < world.lastPass &&
-      world.goalieSaveT < world.lastPass &&
-      world.lastHitTime < world.lastPass
-    )
-  ) {
+  if (!(
+    world.lastShoot < world.lastPass &&
+    world.goalieSaveT < world.lastPass &&
+    world.lastHitTime < world.lastPass
+  )) {
     return;
   }
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
   const s = world.skaters[world.lastPassTo];
   if (!passer || passer.side !== "home" || !s) return;
-  if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShooter(s))) return;
+  if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShooter(s)))
+    return;
   const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : sincePass;
   if (sincePass > 2.2 && sinceArm > 2.2) {
     cancelArmedOneTimer(true);
@@ -27259,7 +27435,8 @@ function cancelOneTimerIfOpenIceMissed(puck: Puck, prevX: number, prevZ: number)
   if (along >= -(s.radius + 0.08)) return;
   // A wide miss of the named skater on a pass that left the glass does not
   // clear while a home defenseman can still meet the puck.
-  if (lat > 0.85 && boardLeavePass && defenseCanCloseBoardLeave(puck, ux, uz, s.id, passer.id)) return;
+  if (lat > 0.85 && boardLeavePass && defenseCanCloseBoardLeave(puck, ux, uz, s.id, passer.id))
+    return;
   for (const other of world.skaters) {
     if (other.id === s.id) continue;
     if (homeCanStillOneTime(other, ux, uz)) return;
@@ -27273,7 +27450,13 @@ function cancelOneTimerIfOpenIceMissed(puck: Puck, prevX: number, prevZ: number)
  */
 function homeCanStillOneTime(s: Skater, ux: number, uz: number): boolean {
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
-  if (!passer || s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShooter(s))) return false;
+  if (
+    !passer ||
+    s.side !== "home" ||
+    s.kind === "goalie" ||
+    (s.id === passer.id && !selfBoardShooter(s))
+  )
+    return false;
   if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
   const puck = world.puck;
   const along = (s.x - puck.x) * ux + (s.z - puck.z) * uz;
@@ -27296,7 +27479,8 @@ function homeArrivalEligible(s: Skater): boolean {
   if (s.side !== "home" || s.kind === "goalie") return false;
   if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) return false;
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
-  if (!passer || passer.side !== "home" || (s.id === passer.id && !selfBoardShotReady(s))) return false;
+  if (!passer || passer.side !== "home" || (s.id === passer.id && !selfBoardShotReady(s)))
+    return false;
   if (world.time - world.lastPass > 2.2) return false;
   if (world.lastShoot >= world.lastPass) return false;
   if (world.goalieSaveT >= world.lastPass || world.lastHitTime >= world.lastPass) return false;
@@ -27313,19 +27497,18 @@ function homeArrivalEligible(s: Skater): boolean {
 function tryArmedOpenIceArrival(puck: Puck, prevX: number, prevZ: number): boolean {
   // No named target: oneTimerMeetId is still the only skater who leaves for the shot.
   if (world.lastPassTo === null) return false;
-  if (!world.oneTimerArmed || world.oneTimerPass || boardPassLoose() || boardPassIntent === "bank") return false;
+  if (!world.oneTimerArmed || world.oneTimerPass || boardPassLoose() || boardPassIntent === "bank")
+    return false;
   if (periodEndLive() || world.time - world.lastShoot < 0.05) return false;
   const sincePass = world.time - world.lastPass;
   const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : sincePass;
   if (sincePass < 0.04 || puck.y >= 0.55) return false;
   if (sincePass > 2.2 && sinceArm > 2.2) return false;
-  if (
-    !(
-      world.lastShoot < world.lastPass &&
-      world.goalieSaveT < world.lastPass &&
-      world.lastHitTime < world.lastPass
-    )
-  ) {
+  if (!(
+    world.lastShoot < world.lastPass &&
+    world.goalieSaveT < world.lastPass &&
+    world.lastHitTime < world.lastPass
+  )) {
     return false;
   }
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
@@ -27349,7 +27532,8 @@ function tryArmedOpenIceArrival(puck: Puck, prevX: number, prevZ: number): boole
   let best: Skater | null = null;
   let bestAlong = Infinity;
   for (const s of world.skaters) {
-    if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShotReady(s))) continue;
+    if (s.side !== "home" || s.kind === "goalie" || (s.id === passer.id && !selfBoardShotReady(s)))
+      continue;
     if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) continue;
     const along = (s.x - puck.x) * ux + (s.z - puck.z) * uz;
     const lat = Math.hypot(s.x - puck.x - ux * along, s.z - puck.z - uz * along);
@@ -27415,13 +27599,11 @@ function tryArmedDefenseOneTimer(puck: Puck, prevX: number, prevZ: number): bool
   const sinceArm = oneTimerArmedAt >= 0 ? world.time - oneTimerArmedAt : sincePass;
   if (sincePass < 0.04 || puck.y >= 0.55) return false;
   if (sincePass > 2.2 && sinceArm > 2.2) return false;
-  if (
-    !(
-      world.lastShoot < world.lastPass &&
-      world.goalieSaveT < world.lastPass &&
-      world.lastHitTime < world.lastPass
-    )
-  ) {
+  if (!(
+    world.lastShoot < world.lastPass &&
+    world.goalieSaveT < world.lastPass &&
+    world.lastHitTime < world.lastPass
+  )) {
     return false;
   }
   const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : null;
@@ -27452,7 +27634,8 @@ function tryArmedDefenseOneTimer(puck: Puck, prevX: number, prevZ: number): bool
   let best: Skater | null = null;
   let bestLat = Infinity;
   for (const s of world.skaters) {
-    if (s.side !== "home" || s.kind !== "defense" || (s.id === passer.id && !selfBoardShotReady(s))) continue;
+    if (s.side !== "home" || s.kind !== "defense" || (s.id === passer.id && !selfBoardShotReady(s)))
+      continue;
     if (s.id === world.lastPassTo) continue;
     if (bankOtFirst >= 0 && s.id === bankOtFirst) continue;
     if (dekeCommitBlocks(s.id) || s.stun > 0.04 || s.struck > 0.18 || s.dive > 0) continue;
@@ -27477,7 +27660,13 @@ function tryArmedDefenseOneTimer(puck: Puck, prevX: number, prevZ: number): bool
 }
 
 /** A buffered shoot holds the catch for the one-timer. A puck in the body still sticks. */
-function armedShootBlocksCatch(s: Skater, puck: Puck, prevX: number, prevZ: number, sincePass: number): boolean {
+function armedShootBlocksCatch(
+  s: Skater,
+  puck: Puck,
+  prevX: number,
+  prevZ: number,
+  sincePass: number,
+): boolean {
   if (!world.oneTimerArmed || s.side !== "home") return false;
   const onWall = nearestBoards(puck.x, puck.z).dist <= 2.2;
   // A carom used to keep this block in open ice for 8s. Only the wall still holds.
@@ -27763,7 +27952,8 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
     }
     if (passLive && passerSide && s.side !== passerSide) reach = s.side === "away" ? 0.18 : 0.4;
     if (fromMate && passLive) reach = moving > 7.2 ? Math.min(reach, 0.55) : 1.15;
-    if (isIntended) reach = moving > 7.2 ? Math.min(reach, 0.55) : s.id === world.userId ? 3.05 : 2.15;
+    if (isIntended)
+      reach = moving > 7.2 ? Math.min(reach, 0.55) : s.id === world.userId ? 3.05 : 2.15;
     const shotInFlight = !!shooter && shooter.side !== s.side && sinceShot < 0.9 && moving > 7.2;
     if (shotInFlight && s.side === "away") {
       if (awayEmpty) reach = s.kind === "defense" ? 1.05 : 1.22;
@@ -27795,8 +27985,7 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
       reach = Math.max(reach, s.radius + SKATE_REACH);
       feetClaim = true;
     }
-    const hostile =
-      shotInFlight || (!!passLive && !!passerSide && s.side !== passerSide);
+    const hostile = shotInFlight || (!!passLive && !!passerSide && s.side !== passerSide);
     let stickClaim = false;
     if (!hostile && onStick) {
       d = Math.min(d, bodyPath);
@@ -27854,7 +28043,8 @@ function tryPickup(puck: Puck, prevX = puck.x, prevZ = puck.z): void {
     const boardBody =
       boardCatchLive && Math.hypot(s.x - puck.x, s.z - puck.z) <= 1.25 && puck.y < 0.5;
     if (boardBody) snapCap = Math.max(snapCap, 1.25);
-    if (feetWin || (stickWin && !fastPass)) snapCap = Math.max(snapCap, Math.max(1.8, SKATER_STICK_LEN));
+    if (feetWin || (stickWin && !fastPass))
+      snapCap = Math.max(snapCap, Math.max(1.8, SKATER_STICK_LEN));
     else if (userLooseWin) snapCap = Math.max(snapCap, 1.72);
     if (mateLooseWin) snapCap = Math.max(snapCap, 1.45);
     const bladeD = Math.hypot(blade.x - puck.x, blade.z - puck.z);
@@ -27933,7 +28123,9 @@ function offsideFaceoffSpots(): Map<number, { x: number; z: number }> {
       }
       const zSpread = extras.length <= 1 ? FACEOFF_R + 0.5 : FACEOFF_R + 0.55;
       const zOff =
-        extras.length === 1 ? zSpread * (side === "home" ? 1 : -1) : laneZ(extras.length, i, zSpread);
+        extras.length === 1
+          ? zSpread * (side === "home" ? 1 : -1)
+          : laneZ(extras.length, i, zSpread);
       spots.set(s.id, { x: ox + sign * faceoffWingX(zOff), z: oz + zOff });
     });
     defs.forEach((s, i) => {
@@ -28098,6 +28290,7 @@ function stepWhistlePuck(dt: number): void {
   containPuckBoards(puck);
   ejectFromCage(puck, prevX);
   holdMeshRest();
+  dropInsideNet(puck, dt);
   if (puck.y > 1.2) return;
   const since = world.time - world.lastShoot;
   if (puck.y < 0.38 && Math.abs(puck.vy) < 0.45 && world.time >= stickLooseUntil) {
@@ -28233,10 +28426,18 @@ function diveTestRadius(s: Skater): number {
 
 /**
  * Volume the puck tests are using for this skater.
+ * A goalie with sampled prisms reports their overall bounds.
  * dive and divePoke lie flat: the top is DIVE_VOLUME_MAX_Y. Other dives keep the standing band.
  * The radius is the live sample extent.
  */
 function puckPlayerHitbox(s: Skater, poseUsed: string): ReplayHitbox {
+  if (s.kind === "goalie") {
+    const shapes = s.goaliePartShapes;
+    if (shapes && shapes.length > 0) {
+      const bounds = goaliePartShapeBounds(shapes, s.x, s.z);
+      if (bounds) return verticalVolume("aabb", bounds.minY, bounds.maxY, bounds.reach, poseUsed);
+    }
+  }
   if (s.dive > 0.04) {
     const flat = s.kind !== "goalie" && (poseUsed === "dive" || poseUsed === "divePoke");
     const maxY = flat ? DIVE_VOLUME_MAX_Y : PUCK_BODY_MAX_Y;
@@ -28289,7 +28490,14 @@ function seatDiveBlockContact(puck: Puck, s: Skater): void {
  * Perpendicular distance from a point to the puck's travel line.
  * Puck (0, 0) moving +x, defender (5, 1) is 1 m off that line.
  */
-function shotPathLateral(sx: number, sz: number, x: number, z: number, vx: number, vz: number): number {
+function shotPathLateral(
+  sx: number,
+  sz: number,
+  x: number,
+  z: number,
+  vx: number,
+  vz: number,
+): number {
   const sp = Math.hypot(vx, vz);
   if (sp < 1e-4) return Math.hypot(sx - x, sz - z);
   return Math.abs((sx - x) * vz - (sz - z) * vx) / sp;
@@ -28312,7 +28520,8 @@ type DiveOtMiss = { roll: number; lat: number; danger: number };
 
 /** Null keeps pure geometry: non-one-timers, low danger, and diving goalies. */
 function diveOtMissFor(s: Skater, x: number, z: number, vx: number, vz: number): DiveOtMiss | null {
-  if (s.kind === "goalie" || !world.lastShotOneTimer || !(world.lastOneTimerDanger > 0.22)) return null;
+  if (s.kind === "goalie" || !world.lastShotOneTimer || !(world.lastOneTimerDanger > 0.22))
+    return null;
   if (!liveShotFlight()) return null;
   return {
     roll: diveOtRoll(s.id),
@@ -28330,13 +28539,7 @@ function diveOtMisses(miss: DiveOtMiss | null, y: number): boolean {
  * Swept puck segment against every diving body.
  * A hit sits just outside that sample and reflects like a stance block.
  */
-function blockDiveBodies(
-  puck: Puck,
-  x0: number,
-  y0: number,
-  z0: number,
-  y1: number,
-): boolean {
+function blockDiveBodies(puck: Puck, x0: number, y0: number, z0: number, y1: number): boolean {
   if (world.whistle || world.stoppage || world.faceoff) return false;
   const x1 = puck.x;
   const z1 = puck.z;
@@ -28391,7 +28594,11 @@ function blockDiveBodies(
   const inBand = (y: number) => y >= PUCK_BODY_MIN_Y && y <= bestMaxY;
   const yHit = y0 + (y1 - y0) * bestT;
   const shot = liveShotFlight();
-  if (shot && bestS.kind === "goalie" && pathMeetsMouth(puck.x, puck.y, puck.z, puck.vx, puck.vy, puck.vz)) {
+  if (
+    shot &&
+    bestS.kind === "goalie" &&
+    pathMeetsMouth(puck.x, puck.y, puck.z, puck.vx, puck.vy, puck.vz)
+  ) {
     noteShotOnGoal();
   }
   if (shot) markShotDeflected();
@@ -28412,7 +28619,13 @@ function blockDiveBodies(
   noteDeflect("rebound", bestS);
   if (shot) touchFlight("shot", bestS);
   else if (pass) touchFlight("pass", bestS);
-  notePuckCollision(bestS, inBand(yHit) ? yHit : inBand(y1) ? y1 : y0, true, bestMaxY, "cylinder_band");
+  notePuckCollision(
+    bestS,
+    inBand(yHit) ? yHit : inBand(y1) ? y1 : y0,
+    true,
+    bestMaxY,
+    "cylinder_band",
+  );
   return true;
 }
 
@@ -28430,13 +28643,7 @@ function uprightBodyScale(y: number): number {
  * Swept live shot against an upright CPU body and stick.
  * Same seat and 1.45 reflect as a dive block. Low shots use a narrower body.
  */
-function blockUprightShot(
-  puck: Puck,
-  x0: number,
-  y0: number,
-  z0: number,
-  y1: number,
-): boolean {
+function blockUprightShot(puck: Puck, x0: number, y0: number, z0: number, y1: number): boolean {
   if (world.whistle || world.stoppage || world.faceoff) return false;
   if (!liveShotFlight()) return false;
   const shooter = world.lastShooter !== null ? world.skaters[world.lastShooter] : null;
@@ -28696,6 +28903,7 @@ function blockStanceShot(puck: Puck, prevX: number, prevY: number, prevZ: number
 
 function stepPuck(dt: number): void {
   if (tickTopShelfFreeze(dt)) return;
+  if (tickFrozenPuck(dt)) return;
   rememberOnIce();
   if (releasePracticeGoalPuck(dt)) return;
   if (useGame.getState().clockMode === "drill") {
@@ -28956,6 +29164,7 @@ function stepPuck(dt: number): void {
   bouncePuckCage(puck, prevX, prevZ, prevY);
   containPuckBoards(puck);
   holdMeshRest();
+  dropInsideNet(puck, dt);
   maybeCreaseDeflect(puck);
   settleBoardPass();
   if (boardRide?.phase === "glide" && !boardRide.glass) placeOnWall(boardRide.dir, boardRide.speed);
@@ -29037,7 +29246,6 @@ function stepPuck(dt: number): void {
     const aimed = shotAtThisNet(scored);
     if (
       lineSaveSide !== scored &&
-      !stickBackLive(scored) &&
       world.goalieShot === null &&
       g &&
       aimed &&
@@ -29062,7 +29270,6 @@ function stepPuck(dt: number): void {
       }
     }
     if (
-      !stickBackLive(scored) &&
       world.goalieShot !== "score" &&
       g &&
       !aimed &&
@@ -29079,7 +29286,7 @@ function stepPuck(dt: number): void {
       );
       return;
     }
-    if (!stickBackLive(scored) && beginGoalBank(scored)) return;
+    if (beginGoalBank(scored)) return;
     stopForGoal(scored);
     return;
   }
@@ -29339,8 +29546,10 @@ export function startPausedNewGame(): void {
   if (draft) {
     drillPromote = false;
     const ui = useGame.getState();
-    if (draft.scrimmageHome !== ui.scrimmageHomeTargets) ui.setScrimmageHomeTargets(draft.scrimmageHome);
-    if (draft.scrimmageAway !== ui.scrimmageAwayTargets) ui.setScrimmageAwayTargets(draft.scrimmageAway);
+    if (draft.scrimmageHome !== ui.scrimmageHomeTargets)
+      ui.setScrimmageHomeTargets(draft.scrimmageHome);
+    if (draft.scrimmageAway !== ui.scrimmageAwayTargets)
+      ui.setScrimmageAwayTargets(draft.scrimmageAway);
     if (draft.drillTargets !== ui.drillTargets) ui.setDrillTargets(draft.drillTargets);
     if (draft.gameMinutes !== ui.gameMinutes) ui.setGameMinutes(draft.gameMinutes);
     if (draft.rollerMinutes !== ui.rollerMinutes) ui.setRollerMinutes(draft.rollerMinutes);
@@ -30155,7 +30364,9 @@ function applyOneRef(r: Referee, snap: ReplayRef): void {
 let replayPoseSample: ((s: Skater, index: number) => string | null) | null = null;
 
 /** Installed by the pose inferrer. Recording stores that frame's pose name. */
-export function setReplayPoseSample(fn: ((s: Skater, index: number) => string | null) | null): void {
+export function setReplayPoseSample(
+  fn: ((s: Skater, index: number) => string | null) | null,
+): void {
   replayPoseSample = fn;
 }
 
@@ -30175,7 +30386,9 @@ let replayPoseById: Map<number, string | null> | null = null;
 let mountedPoseById: Map<number, string | null> | null = null;
 
 /** Show these recorded poses instead of inferring them. Null clears the mount. */
-export function setMountedFormationPoses(players: readonly { id: number; pose?: string | null }[] | null): void {
+export function setMountedFormationPoses(
+  players: readonly { id: number; pose?: string | null }[] | null,
+): void {
   if (!players) {
     mountedPoseById = null;
     return;
@@ -30361,7 +30574,14 @@ function noteAiTarget(
 }
 
 /** Placeholder along a wish that was not given an ice point. */
-function noteAiWish(s: Skater, wx: number, wz: number, effort: number, burst: boolean, reason: string): void {
+function noteAiWish(
+  s: Skater,
+  wx: number,
+  wz: number,
+  effort: number,
+  burst: boolean,
+  reason: string,
+): void {
   const m = Math.hypot(wx, wz);
   const x = m > 1e-4 ? s.x + (wx / m) * 4 : s.x;
   const z = m > 1e-4 ? s.z + (wz / m) * 4 : s.z;
@@ -30369,7 +30589,13 @@ function noteAiWish(s: Skater, wx: number, wz: number, effort: number, burst: bo
 }
 
 /** Cap and accel integrateSkater already applied. Does not change the skate. */
-function noteAiMotor(id: number, burst: boolean, effort: number, maxSpeed: number, accel: number): void {
+function noteAiMotor(
+  id: number,
+  burst: boolean,
+  effort: number,
+  maxSpeed: number,
+  accel: number,
+): void {
   const note = ensureAiNote(id);
   note.burstRequested = burst;
   note.maxSpeed = maxSpeed;
@@ -30383,7 +30609,14 @@ function noteAiMotor(id: number, burst: boolean, effort: number, maxSpeed: numbe
 
 /** Debug request only. The skate burst passed into integrateSkater is left as decided. */
 function keepPrimaryBurstRequest(id: number): void {
-  if (world.puck.owner !== null || world.faceoff || world.stoppage || world.whistle || cpuDrillActive()) return;
+  if (
+    world.puck.owner !== null ||
+    world.faceoff ||
+    world.stoppage ||
+    world.whistle ||
+    cpuDrillActive()
+  )
+    return;
   if (world.lastPassTo !== id) return;
   const s = world.skaters[id];
   if (!s || s.kind === "goalie") return;
@@ -30440,7 +30673,8 @@ function looseDecisionReason(f: {
   ) {
     return early ? "burst_early" : "chase_current";
   }
-  if (f.userPress === "on" || f.userPress === "peel") return early ? "burst_early" : "chase_current";
+  if (f.userPress === "on" || f.userPress === "peel")
+    return early ? "burst_early" : "chase_current";
   if (f.userPress === "hold" || f.depthHold) return "gap";
   if (f.faceoffDHold) return "support_lane";
   if (
@@ -30481,7 +30715,8 @@ function exportLane(s: Skater): number {
 
 function exportFormationSlot(s: Skater): string {
   if (s.kind === "goalie") return "goalie";
-  if (s.kind === "defense") return defenseLaneSign(s) >= 0 ? `ld:${defenseRole(s)}` : `rd:${defenseRole(s)}`;
+  if (s.kind === "defense")
+    return defenseLaneSign(s) >= 0 ? `ld:${defenseRole(s)}` : `rd:${defenseRole(s)}`;
   return forwardRole(s);
 }
 
@@ -30630,7 +30865,8 @@ function puckVelocityJump(vx: number, vz: number): boolean {
  */
 function projectExportPuck(): { t: number; x: number; z: number }[] {
   const puck = world.puck;
-  const jump = projCache === null || puckVelocityJump(puck.vx, puck.vz) || projSeenBounce !== lastBounceAt;
+  const jump =
+    projCache === null || puckVelocityJump(puck.vx, puck.vz) || projSeenBounce !== lastBounceAt;
   if (!jump && projCache && projHold < 3) {
     projHold++;
     return projCache.map((p) => ({ ...p }));
@@ -30656,7 +30892,8 @@ function takeReplayFrameAi(): ReplayFrameAi {
     intendedReceiver: loose ? world.lastPassTo : null,
     projectedPuck: projectExportPuck(),
     bounceEvents: replayBounceLog.map((e) => ({ ...e })),
-    trajectoryCacheInvalidated: replayTrajectoryInvalid || replayBounceLog.length > 0 || releasedNow,
+    trajectoryCacheInvalidated:
+      replayTrajectoryInvalid || replayBounceLog.length > 0 || releasedNow,
   };
   replayBounceLog.length = 0;
   replayTrajectoryInvalid = false;
@@ -30771,7 +31008,8 @@ function ensureReplayRoster(bodies: readonly ReplayBody[]): void {
 
 function scoredOnGoalieCanRage(s: Skater): boolean {
   if (s.kind !== "goalie" || s.id === world.userId || s.smashKind > 0) return false;
-  if (world.whistle !== "goal" || world.goalSide === null || world.goalSide === s.side) return false;
+  if (world.whistle !== "goal" || world.goalSide === null || world.goalSide === s.side)
+    return false;
   for (const other of world.skaters) {
     if (other.side === s.side && other.kind !== "goalie" && other.smashKind > 0) return false;
   }
@@ -30794,7 +31032,9 @@ function scoredOnGoalieRagePhase(s: Skater): number {
  * After the scoop: goalieRage1 for 1s, goalieRage2 for 1s, then goalieUpright.
  * A teammate breaking a stick holds it off. Replay reads the phase stored on that frame.
  */
-export function scoredOnGoalieRagePose(s: Skater): "goalieRage1" | "goalieRage2" | "goalieUpright" | null {
+export function scoredOnGoalieRagePose(
+  s: Skater,
+): "goalieRage1" | "goalieRage2" | "goalieUpright" | null {
   const phase = scoredOnGoalieRagePhase(s);
   if (phase === 1) return "goalieRage1";
   if (phase === 2) return "goalieRage2";
@@ -31252,7 +31492,9 @@ function cloneReplaySnap(snap: ReplaySnap): ReplaySnap {
     bodies: snap.bodies.map((b) => ({
       ...b,
       ...(b.hitbox ? { hitbox: { ...b.hitbox } } : {}),
-      ...(b.crossfade ? { crossfade: { from: b.crossfade.from, to: b.crossfade.to, start: b.crossfade.start } } : {}),
+      ...(b.crossfade
+        ? { crossfade: { from: b.crossfade.from, to: b.crossfade.to, start: b.crossfade.start } }
+        : {}),
       ...(b.goalieDecision ? { goalieDecision: cloneGoalieDecision(b.goalieDecision) } : {}),
       ...(b.aiTarget ? { aiTarget: { ...b.aiTarget } } : {}),
       ...(b.aiInterceptPos ? { aiInterceptPos: { ...b.aiInterceptPos } } : {}),
@@ -31316,7 +31558,8 @@ function replayPlayIndex(): number {
 
 /** Jump the pause replay to a fraction of the footage. 0 is the first frame, 1 is the last. */
 export function seekReplay(fraction: number): void {
-  if (!world.replay || world.replayKind !== "pause" || replayFrameLock || !replayPlay.length) return;
+  if (!world.replay || world.replayKind !== "pause" || replayFrameLock || !replayPlay.length)
+    return;
   const u = Math.max(0, Math.min(1, fraction));
   const maxT = replaySpan();
   world.replayT = maxT * u;
@@ -31445,12 +31688,21 @@ export type ReplayFormationExport = {
   simTime?: number;
 };
 
-function recordedRoster(b: ReplayBody, index: number): { side: "home" | "away"; kind: SkaterKind; number: number } {
+function recordedRoster(
+  b: ReplayBody,
+  index: number,
+): { side: "home" | "away"; kind: SkaterKind; number: number } {
   const live = world.skaters[index];
-  const side = b.side === "home" || b.side === "away" ? b.side : live?.side === "away" ? "away" : "home";
+  const side =
+    b.side === "home" || b.side === "away" ? b.side : live?.side === "away" ? "away" : "home";
   const kind =
-    b.kind === "winger" || b.kind === "defense" || b.kind === "goalie" ? b.kind : (live?.kind ?? "winger");
-  const number = typeof b.number === "number" && Number.isFinite(b.number) ? b.number : (live?.number ?? index + 1);
+    b.kind === "winger" || b.kind === "defense" || b.kind === "goalie"
+      ? b.kind
+      : (live?.kind ?? "winger");
+  const number =
+    typeof b.number === "number" && Number.isFinite(b.number)
+      ? b.number
+      : (live?.number ?? index + 1);
   return { side, kind, number };
 }
 
@@ -31502,7 +31754,11 @@ function formationSide(snap: ReplaySnap): ReplayFormationSide {
         hitbox: { ...b.hitbox },
         ...(b.aiTarget ? { aiTarget: { ...b.aiTarget } } : {}),
         ...(b.aiInterceptT !== undefined ? { aiInterceptT: b.aiInterceptT } : {}),
-        ...(b.aiInterceptPos ? { aiInterceptPos: { ...b.aiInterceptPos } } : b.aiInterceptT !== undefined ? { aiInterceptPos: null } : {}),
+        ...(b.aiInterceptPos
+          ? { aiInterceptPos: { ...b.aiInterceptPos } }
+          : b.aiInterceptT !== undefined
+            ? { aiInterceptPos: null }
+            : {}),
         ...(b.burstRequested !== undefined ? { burstRequested: b.burstRequested } : {}),
         ...(b.burstActive !== undefined ? { burstActive: b.burstActive } : {}),
         ...(b.effort !== undefined ? { effort: b.effort } : {}),
@@ -31703,7 +31959,8 @@ function clearReplayRangeMarks(): void {
 
 function syncReplayRangePcts(): void {
   const denom = replayPlay.length - 1;
-  replayRangePcts = denom > 0 ? replayRangeMarks.map((m) => m.frame / denom) : replayRangeMarks.map(() => 0);
+  replayRangePcts =
+    denom > 0 ? replayRangeMarks.map((m) => m.frame / denom) : replayRangeMarks.map(() => 0);
 }
 
 /** Mark positions along the scrubber, in the order they were dropped. */
@@ -31738,8 +31995,14 @@ export function markReplayRange(): void {
 export function exportReplayRange(): ReplayFormationExport[] | null {
   if (replayRangeMarks.length < 2 || !replayPlay.length) return null;
   const last = replayPlay.length - 1;
-  const lo = Math.max(0, Math.min(last, Math.min(replayRangeMarks[0]!.frame, replayRangeMarks[1]!.frame)));
-  const hi = Math.max(0, Math.min(last, Math.max(replayRangeMarks[0]!.frame, replayRangeMarks[1]!.frame)));
+  const lo = Math.max(
+    0,
+    Math.min(last, Math.min(replayRangeMarks[0]!.frame, replayRangeMarks[1]!.frame)),
+  );
+  const hi = Math.max(
+    0,
+    Math.min(last, Math.max(replayRangeMarks[0]!.frame, replayRangeMarks[1]!.frame)),
+  );
   const out: ReplayFormationExport[] = [];
   for (let i = lo; i <= hi; i++) {
     const snap = replayPlay[i];
@@ -32555,7 +32818,14 @@ function replayPickRay(
   return { ox, oy, oz, dx: dx / dl, dy: dy / dl, dz: dz / dl };
 }
 
-function replayRayHit(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): ReplayLock | null {
+function replayRayHit(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+): ReplayLock | null {
   let best: ReplayLock | null = null;
   let bestT = Infinity;
   const puckR = replayFrameLock ? REPLAY_PICK_PUCK_EDIT : REPLAY_PICK_PUCK;
@@ -32771,7 +33041,10 @@ function tickPauseReplayCam(dt: number, act: Actions): void {
     if (omag > REPLAY_STICK_GATE) replayYMoved = true;
     if (replayYMoved) {
       cam.theta += act.orbitX * 1.85 * dt;
-      cam.phi = Math.max(REPLAY_PHI_MIN, Math.min(REPLAY_PHI_MAX, cam.phi - act.orbitY * 1.25 * dt));
+      cam.phi = Math.max(
+        REPLAY_PHI_MIN,
+        Math.min(REPLAY_PHI_MAX, cam.phi - act.orbitY * 1.25 * dt),
+      );
     }
   } else {
     if (replayYHeld && !replayYMoved) cycleReplayLock();
@@ -32796,7 +33069,8 @@ function tickPauseReplayCam(dt: number, act: Actions): void {
     cam.theta += act.aimX * 1.85 * dt;
     cam.phi = Math.max(REPLAY_PHI_MIN, Math.min(REPLAY_PHI_MAX, cam.phi - act.aimY * 1.25 * dt));
   }
-  replayPanning = movingMark || (!replayFrameLock && !editing && !act.yDown && mag > REPLAY_STICK_GATE);
+  replayPanning =
+    movingMark || (!replayFrameLock && !editing && !act.yDown && mag > REPLAY_STICK_GATE);
   replayYHeld = act.yDown;
   if (act.zoomIn || act.xDown) cam.radius = Math.max(REPLAY_RADIUS_MIN, cam.radius - 18 * dt);
   if (act.zoomOut || act.bDown) cam.radius = Math.min(REPLAY_RADIUS_MAX, cam.radius + 18 * dt);
@@ -33036,7 +33310,8 @@ function nudgeReplayEdit(dt: number, act: Actions): void {
       pz1: edit.puck.z,
     });
     if (stickAim) body.yaw = Math.atan2(-stickAim.dx, -stickAim.dz || 0);
-    else if (arrowAim) body.yaw = turnToward(body.yaw, arrowAim.dx, arrowAim.dz, REPLAY_YAW_RATE, dt);
+    else if (arrowAim)
+      body.yaw = turnToward(body.yaw, arrowAim.dx, arrowAim.dz, REPLAY_YAW_RATE, dt);
     if (step) {
       body.x += step.dx;
       body.z += step.dz;
@@ -33279,6 +33554,7 @@ function stepGoalPuck(dt: number): void {
   bouncePuckCage(puck, prevX, prevZ, prevY);
   containPuckBoards(puck);
   holdMeshRest();
+  dropInsideNet(puck, dt);
 }
 
 let goalPileX = 0;
@@ -33775,7 +34051,13 @@ function clearOtherStickBreaks(keepId: number): void {
 
 /** X during a goal whistle, within USER_RAGE_REACH of a post or the bar. A home goal does not arm it. */
 function tryUserGoalRage(user: Skater): void {
-  if (world.whistle !== "goal" || world.goalSide === "home" || user.smashKind > 0 || heldBody(user.id)) return;
+  if (
+    world.whistle !== "goal" ||
+    world.goalSide === "home" ||
+    user.smashKind > 0 ||
+    heldBody(user.id)
+  )
+    return;
   const iron = nearestIron(user.x, user.z);
   if (!iron || iron.d > USER_RAGE_REACH) return;
   clearOtherStickBreaks(user.id);
@@ -34272,7 +34554,8 @@ function skillRelease(user: Skater): ShotRelease {
     ? windupLockedBackhand === true
     : user.stickPull > 0.5 || skillG.side === "back" || puckOnBackhand(user);
   if (onBack) return { kind: "backhand", mph: backhandMph(spd) };
-  if (skillG.slap || skillG.side === "down") return { kind: "slap", mph: slapMph(skillG.down, spd) };
+  if (skillG.slap || skillG.side === "down")
+    return { kind: "slap", mph: slapMph(skillG.down, spd) };
   if (skillG.side === "fore") return { kind: "wrist", mph: wristMph(skillG.roll, spd) };
   return { kind: "snap", mph: snapMph(spd) };
 }
@@ -34291,7 +34574,11 @@ function stepSkillStick(user: Skater, act: Actions, allowShot: boolean): { loadi
     clearSkillProtect();
     return { loading: false };
   }
-  if (useGame.getState().controlProfile !== "stick" || user.kind === "goalie" || world.puck.owner !== user.id) {
+  if (
+    useGame.getState().controlProfile !== "stick" ||
+    user.kind === "goalie" ||
+    world.puck.owner !== user.id
+  ) {
     if (user.stickPull !== 0) user.stickPull = 0;
     freshSkillGesture();
     clearSkillProtect();
@@ -34330,7 +34617,12 @@ function stepSkillStick(user: Skater, act: Actions, allowShot: boolean): { loadi
   if (sec === "up") {
     seatUserPuck(user);
     const shotWait = useGame.getState().clockMode === "drill" ? 0.02 : 0.25;
-    if (allowShot && !skillG.fired && !world.windupCancel && world.time - world.lastShoot > shotWait) {
+    if (
+      allowShot &&
+      !skillG.fired &&
+      !world.windupCancel &&
+      world.time - world.lastShoot > shotWait
+    ) {
       const release = skillRelease(user);
       if (release.kind === "slap") user.windup = Math.max(user.windup, 0.72);
       const aim = shotAim(act);
@@ -34403,7 +34695,9 @@ function shootoutFocusBody(kind: "skater" | "goalie", side: "home" | "away"): Sk
     const shooter = world.skaters[so.shooterId];
     if (shooter && shooter.side === side && shooter.kind !== "goalie") return shooter;
   }
-  return world.skaters.find((s) => s.side === side && (kind === "goalie" ? s.kind === "goalie" : s.kind !== "goalie"));
+  return world.skaters.find(
+    (s) => s.side === side && (kind === "goalie" ? s.kind === "goalie" : s.kind !== "goalie"),
+  );
 }
 
 /**
@@ -34416,7 +34710,8 @@ export function shootoutFocusLook(): { x: number; y: number; z: number } | null 
   const attempt = so.attempts[so.attempts.length - 1];
   if (!attempt?.result) return null;
   let kind: "skater" | "goalie" = attempt.result === "goal" ? "skater" : "goalie";
-  let side: "home" | "away" = attempt.result === "goal" ? attempt.side : attempt.side === "home" ? "away" : "home";
+  let side: "home" | "away" =
+    attempt.result === "goal" ? attempt.side : attempt.side === "home" ? "away" : "home";
   if (so.phase === "done") {
     const home = shootoutGoalCount("home");
     const away = shootoutGoalCount("away");
@@ -34540,7 +34835,8 @@ function regOtIce(): boolean {
   const ui = useGame.getState();
   if (world.shootout) return false;
   if (ui.clockMode === "game") return ui.otFormat === "reg" && world.period > GAME_PERIODS;
-  if (ui.clockMode === "roller") return ui.rollerOtFormat === "reg" && world.period > ROLLER_PERIODS;
+  if (ui.clockMode === "roller")
+    return ui.rollerOtFormat === "reg" && world.period > ROLLER_PERIODS;
   return false;
 }
 
@@ -34853,7 +35149,9 @@ function settleLiveShootout(): void {
   const attack = attackDir(attempt.side);
   const shotRelease = world.lastShooter === shooter.id && world.time >= world.lastShoot;
   const passRelease =
-    world.lastPasser === shooter.id && world.lastPass > world.lastShoot && world.time >= world.lastPass;
+    world.lastPasser === shooter.id &&
+    world.lastPass > world.lastShoot &&
+    world.time >= world.lastPass;
   const released = shotRelease || passRelease;
   const releaseAt = passRelease ? world.lastPass : world.lastShoot;
   const along = shooter.x * attack;
@@ -34868,9 +35166,7 @@ function settleLiveShootout(): void {
     return;
   }
   const deflected =
-    released &&
-    world.goalieSaveT >= releaseAt - 1e-4 &&
-    world.time - world.goalieSaveT < 0.6;
+    released && world.goalieSaveT >= releaseAt - 1e-4 && world.time - world.goalieSaveT < 0.6;
   const backOverCenter = released && world.puck.x * attack < -0.4;
   const past = released ? (world.puck.x - attack * GOAL_LINE_X) * attack : -1;
   const inNet =
@@ -35351,7 +35647,8 @@ function replayFrameShooterId(): number {
   const owner = ownerId !== null ? world.skaters[ownerId] : undefined;
   if (owner && owner.kind !== "goalie" && !shootoutBenchZone(owner.z)) return owner.id;
   const loose = world.lastShooter !== null ? world.skaters[world.lastShooter] : undefined;
-  if (ownerId === null && loose && loose.kind !== "goalie" && !shootoutBenchZone(loose.z)) return loose.id;
+  if (ownerId === null && loose && loose.kind !== "goalie" && !shootoutBenchZone(loose.z))
+    return loose.id;
   const side = attackSideFromPuck(
     owner?.side ?? null,
     owner?.kind === "goalie",
@@ -35605,7 +35902,10 @@ function stepPlay(dt: number, act: Actions): void {
       }
     }
     if (!world.shootout || world.shootout.phase === "done") return;
-    if (world.shootout.phase !== "live" && !(world.shootout.phase === "result" && !shootoutScripted())) {
+    if (
+      world.shootout.phase !== "live" &&
+      !(world.shootout.phase === "result" && !shootoutScripted())
+    ) {
       stepShootout(dt);
       return;
     }
@@ -35622,7 +35922,13 @@ function stepPlay(dt: number, act: Actions): void {
     return;
   }
 
-  if (ui.clockMode === "scrimmage" && !world.periodOver && !scrimmageWinner() && !world.stoppage && !world.faceoff) {
+  if (
+    ui.clockMode === "scrimmage" &&
+    !world.periodOver &&
+    !scrimmageWinner() &&
+    !world.stoppage &&
+    !world.faceoff
+  ) {
     world.periodClock += clockDt(dt);
     const shown = Math.floor(world.periodClock);
     if (shown !== ui.periodClock) ui.setPeriodClock(shown);
@@ -35768,13 +36074,17 @@ function stepPlay(dt: number, act: Actions): void {
     }
     if (world.whistle === "offside") stepOffsideGlide(dt);
     const offsideCarry =
-      world.whistle === "offside" && !!user && user.kind !== "goalie" && world.puck.owner === user.id;
+      world.whistle === "offside" &&
+      !!user &&
+      user.kind !== "goalie" &&
+      world.puck.owner === user.id;
     if (user && user.kind !== "goalie") {
       const wx = world.camRx * act.moveX + world.camFx * act.moveY;
       const wz = world.camRz * act.moveX + world.camFz * act.moveY;
       const mag = Math.hypot(act.moveX, act.moveY);
       if (offsideCarry) {
-        if (world.faceoffA && !act.aDown && !act.aTap && !act.aHoldRel && !act.aEdge) world.faceoffA = false;
+        if (world.faceoffA && !act.aDown && !act.aTap && !act.aHoldRel && !act.aEdge)
+          world.faceoffA = false;
         const aReady = !world.faceoffA;
         if (aReady && act.bEdge && (act.aDown || act.aHoldRel || act.aTap || act.viewDown)) {
           passChargeCancel = true;
@@ -35796,7 +36106,12 @@ function stepPlay(dt: number, act: Actions): void {
         if (!passedThis && !world.windupCancel && act.xTap && world.time - world.lastShoot > 0.25) {
           doShot(user, aim.mx, aim.my, false, world.shotWindupT);
         }
-        if (!passedThis && !world.windupCancel && act.xHoldRel && world.time - world.lastShoot > 0.25) {
+        if (
+          !passedThis &&
+          !world.windupCancel &&
+          act.xHoldRel &&
+          world.time - world.lastShoot > 0.25
+        ) {
           doShot(user, aim.mx, aim.my, true, world.shotWindupT);
         }
         if (act.yEdge) {
@@ -35846,7 +36161,8 @@ function stepPlay(dt: number, act: Actions): void {
       keepSkillHitFacing(user);
       if (user.hit > 0) applyHit(user);
       const raging = stepGoalWhistleRage(user, act);
-      if ((world.whistle === "goal" || world.whistle === "offside") && !raging) stepGoalWhistleDive(user, act);
+      if ((world.whistle === "goal" || world.whistle === "offside") && !raging)
+        stepGoalWhistleDive(user, act);
       if (!raging) {
         integrateSkater(user, wx, wz, mag, act.burst && !user.backskate, dt);
       }
@@ -35856,58 +36172,62 @@ function stepPlay(dt: number, act: Actions): void {
       if (world.whistle === "offside") {
         /* Non-user skaters already glided. The user is not in that drift. */
       } else {
-      let retaliator: Skater | undefined;
-      if (world.creasePokeN >= 2 && world.creasePokeGoalie !== null) {
-        const g = world.skaters[world.creasePokeGoalie];
-        if (g) {
-          let bestD = 99;
-          for (const s of world.skaters) {
-            if (s.side !== g.side || s.kind === "goalie" || s.id === user.id) continue;
-            if (s.struck > 0.25 || s.stun > 0.05) continue;
-            const d = Math.hypot(s.x - user.x, s.z - user.z);
-            if (d < bestD) {
-              bestD = d;
-              retaliator = s;
+        let retaliator: Skater | undefined;
+        if (world.creasePokeN >= 2 && world.creasePokeGoalie !== null) {
+          const g = world.skaters[world.creasePokeGoalie];
+          if (g) {
+            let bestD = 99;
+            for (const s of world.skaters) {
+              if (s.side !== g.side || s.kind === "goalie" || s.id === user.id) continue;
+              if (s.struck > 0.25 || s.stun > 0.05) continue;
+              const d = Math.hypot(s.x - user.x, s.z - user.z);
+              if (d < bestD) {
+                bestD = d;
+                retaliator = s;
+              }
             }
           }
         }
-      }
-      for (const s of world.skaters) {
-        if (s.id === world.userId || s.kind === "goalie") continue;
-        if (s.smashKind > 0 || goalRageBusy(s.id)) continue;
-        if (world.whistle === "goal" && s.side === (world.goalSide ?? s.side)) continue;
-        if (retaliator && s.id === retaliator.id) {
-          const dx = user.x - s.x;
-          const dz = user.z - s.z;
-          const d = Math.hypot(dx, dz) || 1;
-          s.yaw = Math.atan2(-dx, -dz);
-          integrateSkater(s, dx / d, dz / d, Math.min(1, d / 1.6), d > 2.2, dt);
-          if (d < 2.35 && s.hit <= 0 && s.struck <= 0.12) {
-            s.hit = 0.52;
-            armCheckSwing(s);
+        for (const s of world.skaters) {
+          if (s.id === world.userId || s.kind === "goalie") continue;
+          if (s.smashKind > 0 || goalRageBusy(s.id)) continue;
+          if (world.whistle === "goal" && s.side === (world.goalSide ?? s.side)) continue;
+          if (retaliator && s.id === retaliator.id) {
+            const dx = user.x - s.x;
+            const dz = user.z - s.z;
+            const d = Math.hypot(dx, dz) || 1;
+            s.yaw = Math.atan2(-dx, -dz);
+            integrateSkater(s, dx / d, dz / d, Math.min(1, d / 1.6), d > 2.2, dt);
+            if (d < 2.35 && s.hit <= 0 && s.struck <= 0.12) {
+              s.hit = 0.52;
+              armCheckSwing(s);
+            }
+            if (s.hit > 0) applyHit(s);
+            keepInBowl(s);
+            continue;
           }
-          if (s.hit > 0) applyHit(s);
+          const deadShot =
+            world.whistle === "offside" &&
+            world.offsideCarrier !== null &&
+            world.puck.owner !== world.offsideCarrier;
+          if (deadShot) {
+            s.vx *= Math.exp(-4 * dt);
+            s.vz *= Math.exp(-4 * dt);
+            s.x += s.vx * dt;
+            s.z += s.vz * dt;
+          } else {
+            const ai = thinkWithoutPuck(s);
+            integrateSkater(s, ai.wx, ai.wz, Math.min(0.7, ai.mag), false, dt);
+          }
           keepInBowl(s);
-          continue;
         }
-        const deadShot =
-          world.whistle === "offside" &&
-          world.offsideCarrier !== null &&
-          world.puck.owner !== world.offsideCarrier;
-        if (deadShot) {
-          s.vx *= Math.exp(-4 * dt);
-          s.vz *= Math.exp(-4 * dt);
-          s.x += s.vx * dt;
-          s.z += s.vz * dt;
-        } else {
-          const ai = thinkWithoutPuck(s);
-          integrateSkater(s, ai.wx, ai.wz, Math.min(0.7, ai.mag), false, dt);
-        }
-        keepInBowl(s);
-      }
       }
     } else {
-      if (user && user.kind === "goalie" && (world.whistle === "goal" || world.whistle === "offside")) {
+      if (
+        user &&
+        user.kind === "goalie" &&
+        (world.whistle === "goal" || world.whistle === "offside")
+      ) {
         const wx = world.camRx * act.moveX + world.camFx * act.moveY;
         const wz = world.camRz * act.moveX + world.camFz * act.moveY;
         const mag = Math.hypot(act.moveX, act.moveY);
@@ -35919,26 +36239,27 @@ function stepPlay(dt: number, act: Actions): void {
       if (world.whistle === "offside") {
         /* Glide already slowed everyone but the user. Do not damp the puck again. */
       } else {
-      const clearingId = scoredOnGoalie()?.id;
-      for (const s of world.skaters) {
-        if (user && s.id === user.id && user.kind === "goalie" && world.whistle === "goal") continue;
-        if (s.kind === "goalie" && (s.stun > 0.04 || s.struck > 0.18 || s.tumble !== 0)) continue;
-        if (s.id === clearingId) continue;
-        if (s.smashKind > 0 || goalRageBusy(s.id)) continue;
-        s.vx *= Math.exp(-4 * dt);
-        s.vz *= Math.exp(-4 * dt);
-        s.x += s.vx * dt;
-        s.z += s.vz * dt;
-        if (s.struck > 0) s.struck = Math.max(0, s.struck - dt);
-        syncCheckCycle(s);
-      }
-      if (world.whistle === "goal") {
-        world.puck.vx *= Math.exp(-0.35 * dt);
-        world.puck.vz *= Math.exp(-0.35 * dt);
-      } else if (world.whistle !== "crowd") {
-        world.puck.vx *= Math.exp(-3 * dt);
-        world.puck.vz *= Math.exp(-3 * dt);
-      }
+        const clearingId = scoredOnGoalie()?.id;
+        for (const s of world.skaters) {
+          if (user && s.id === user.id && user.kind === "goalie" && world.whistle === "goal")
+            continue;
+          if (s.kind === "goalie" && (s.stun > 0.04 || s.struck > 0.18 || s.tumble !== 0)) continue;
+          if (s.id === clearingId) continue;
+          if (s.smashKind > 0 || goalRageBusy(s.id)) continue;
+          s.vx *= Math.exp(-4 * dt);
+          s.vz *= Math.exp(-4 * dt);
+          s.x += s.vx * dt;
+          s.z += s.vz * dt;
+          if (s.struck > 0) s.struck = Math.max(0, s.struck - dt);
+          syncCheckCycle(s);
+        }
+        if (world.whistle === "goal") {
+          world.puck.vx *= Math.exp(-0.35 * dt);
+          world.puck.vz *= Math.exp(-0.35 * dt);
+        } else if (world.whistle !== "crowd") {
+          world.puck.vx *= Math.exp(-3 * dt);
+          world.puck.vz *= Math.exp(-3 * dt);
+        }
       }
     }
     const clearing = scoredOnGoalie();
@@ -35975,7 +36296,8 @@ function stepPlay(dt: number, act: Actions): void {
     stepRef(dt);
     updateCoverPose(dt);
     if (world.whistle === "goal" || offsideTailLive()) recordReplay();
-    if (instantWait && world.whistle === "goal" && world.stoppageT >= INSTANT_DELAY_S) beginInstantReplay();
+    if (instantWait && world.whistle === "goal" && world.stoppageT >= INSTANT_DELAY_S)
+      beginInstantReplay();
     if (world.shootout && !instantOn) parkShootoutBench();
     if (instantWait && world.whistle === "goal") {
       /* Hold the celebration until the replay starts or X skips it. */
@@ -36094,7 +36416,8 @@ function stepPlay(dt: number, act: Actions): void {
         // No opposing forward, so the gap has nobody to push against. The snap
         // still steps the lone center back to the same side of the dot.
         const home = world.homeDot >= 0 ? world.skaters[world.homeDot] : undefined;
-        const away = world.awayDot >= 0 ? world.skaters.find((s) => s.id === world.awayDot) : undefined;
+        const away =
+          world.awayDot >= 0 ? world.skaters.find((s) => s.id === world.awayDot) : undefined;
         const lone = home && !away ? home : away && !home ? away : undefined;
         if (lone && lone.kind !== "goalie") {
           const hx = lone.x;
@@ -36144,7 +36467,12 @@ function stepPlay(dt: number, act: Actions): void {
   const aReady = !world.faceoffA;
   const canChargePass = aReady && (hasPuck || (goalieHas && user.kind !== "goalie"));
   // B while A is down latches a cancel. Releasing A after that must not pass.
-  if (!periodEndLive() && canChargePass && act.bEdge && (act.aDown || act.aHoldRel || act.aTap || act.viewDown)) {
+  if (
+    !periodEndLive() &&
+    canChargePass &&
+    act.bEdge &&
+    (act.aDown || act.aHoldRel || act.aTap || act.viewDown)
+  ) {
     passChargeCancel = true;
     sauceFall = 0;
   }
@@ -36439,7 +36767,12 @@ function stepPlay(dt: number, act: Actions): void {
       wind = "Slap";
       mark = ONE_TIMER_NOTCH;
     } else {
-      wind = charge < SKATER_CHARGE_NOTCHES[0] ? "Snap" : charge < SKATER_CHARGE_NOTCHES[1] ? "Wrist" : "Slap";
+      wind =
+        charge < SKATER_CHARGE_NOTCHES[0]
+          ? "Snap"
+          : charge < SKATER_CHARGE_NOTCHES[1]
+            ? "Wrist"
+            : "Slap";
       mark = SKATER_CHARGE_NOTCHES;
     }
   } else if (!periodEndLive() && canChargePass && act.viewDown && !passChargeCancel) {
@@ -36469,7 +36802,8 @@ function stepPlay(dt: number, act: Actions): void {
   const chargingPlay =
     !!playGoalie &&
     !periodEndLive() &&
-    ((aReady && !passChargeCancel && (act.aDown || act.viewDown)) || (act.xDown && !world.windupCancel));
+    ((aReady && !passChargeCancel && (act.aDown || act.viewDown)) ||
+      (act.xDown && !world.windupCancel));
   goaliePlayChargeId = chargingPlay && playGoalie ? playGoalie.id : -1;
 
   applyWingClaims(user, act, wings);
@@ -36522,7 +36856,14 @@ function stepPlay(dt: number, act: Actions): void {
     skateGoalieTo(user, spot.x, spot.z, dt);
   } else {
     if (!aiHasTarget(user.id)) {
-      noteAiWish(user, wx, wz, mag, act.burst && !user.backskate, user.kind === "goalie" ? "goalie" : "user");
+      noteAiWish(
+        user,
+        wx,
+        wz,
+        mag,
+        act.burst && !user.backskate,
+        user.kind === "goalie" ? "goalie" : "user",
+      );
     }
     integrateSkater(user, wx, wz, mag, act.burst && !user.backskate, dt);
     if (user.kind === "goalie" && user.dive <= 0 && !user.backskate) orientGoalieOut(user, dt);
@@ -36914,8 +37255,9 @@ export function installControlsProbe(): void {
       const side = net === -1 || net === 1 ? net : world.homeAttack;
       const want: "home" | "away" = side === world.homeAttack ? "home" : "away";
       const scorer =
-        world.skaters.find((p) => p.id === world.userId && p.side === want && p.kind !== "goalie") ??
-        world.skaters.find((p) => p.side === want && p.kind !== "goalie");
+        world.skaters.find(
+          (p) => p.id === world.userId && p.side === want && p.kind !== "goalie",
+        ) ?? world.skaters.find((p) => p.side === want && p.kind !== "goalie");
       if (scorer) world.lastShooter = scorer.id;
       world.puck.x = side * GOAL_LINE_X + side * 0.3;
       world.puck.z = 0;
@@ -37109,7 +37451,9 @@ function removeSkater(s: Skater): void {
 }
 
 function kindList(side: "home" | "away", kind: SkaterKind): Skater[] {
-  return world.skaters.filter((p) => p.side === side && p.kind === kind).sort((a, b) => a.id - b.id);
+  return world.skaters
+    .filter((p) => p.side === side && p.kind === kind)
+    .sort((a, b) => a.id - b.id);
 }
 
 function chooseKeep(list: Skater[], count: number): Skater[] {

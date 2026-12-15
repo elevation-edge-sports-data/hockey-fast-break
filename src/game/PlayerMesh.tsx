@@ -1,17 +1,108 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import { createNumberTexture } from "./iceTexture";
-import { attackDir, burstPoseWeight, checkedCyclePose, defendDir, drillFade, faceYaw, goalieButterflyPose, goaliePlaysPuck, goalieZKind, noteGoalieMidBlade, rageDraw, shootoutSkaterHidden, shotFollowTime, TUMBLE_PITCH_MAX, TUMBLE_PITCH_RATE, TUMBLE_STRIKE, TUMBLE_UP, world, type Referee, type Skater } from "./sim";
-import { GOALIE_BUTTERFLY_BLADE_LEAD, GOALIE_ICE_CENTER_Z, GOALIE_PADDLE_T, GOALIE_PADDLE_W, GOALIE_STICK_LEN, GOALIE_Z, GOALIE_Z_BLADE_LEAD, bodyToLocal, bodyToWorld, goalieIceGeo, goalieIceHeel, layoutGoalieStick, placeGoalieIceMesh, poseGoalieButterflyArms, poseGoalieButterflyLimbs, poseGoalieHand, poseGoalieButterflyStanceLimbs, poseGoaliePlay, poseGoalieZArms, poseGoalieZLimbs, posedBody, torsoPivotY, torsoPlacedY } from "./goalieStance";
-import { SKATER_GRIP_BOT, SKATER_GRIP_TOP, SKATER_STICK_LEN, SKATER_TAPE_Z0, SKATER_TAPE_Z1, burstCarryStickAim, carryStickAim, dekePull, dekeStickAim, neutralCarryBlend, neutralCarryStickAim, shotStickAim, skaterBladeCurveX, skaterBladeLiePoint, skillCarryStickAim, stickFrame, type StickAim } from "./stickSide";
+import {
+  attackDir,
+  burstPoseWeight,
+  checkedCyclePose,
+  defendDir,
+  drillFade,
+  faceYaw,
+  goalieButterflyPose,
+  goaliePlaysPuck,
+  goalieZKind,
+  noteGoalieMidBlade,
+  rageDraw,
+  shootoutSkaterHidden,
+  shotFollowTime,
+  TUMBLE_PITCH_MAX,
+  TUMBLE_PITCH_RATE,
+  TUMBLE_STRIKE,
+  TUMBLE_UP,
+  world,
+  type Referee,
+  type Skater,
+} from "./sim";
+import type { GoaliePartShape } from "./goalieParts";
+import {
+  GOALIE_BUTTERFLY_BLADE_LEAD,
+  GOALIE_ICE_CENTER_Z,
+  GOALIE_PADDLE_T,
+  GOALIE_PADDLE_W,
+  GOALIE_STICK_LEN,
+  GOALIE_Z,
+  GOALIE_Z_BLADE_LEAD,
+  bodyToLocal,
+  bodyToWorld,
+  goalieIceGeo,
+  goalieIceHeel,
+  layoutGoalieStick,
+  placeGoalieIceMesh,
+  poseGoalieButterflyArms,
+  poseGoalieButterflyLimbs,
+  poseGoalieHand,
+  poseGoalieButterflyStanceLimbs,
+  poseGoaliePlay,
+  poseGoalieZArms,
+  poseGoalieZLimbs,
+  posedBody,
+  torsoPivotY,
+  torsoPlacedY,
+} from "./goalieStance";
+import {
+  SKATER_GRIP_BOT,
+  SKATER_GRIP_TOP,
+  SKATER_STICK_LEN,
+  SKATER_TAPE_Z0,
+  SKATER_TAPE_Z1,
+  burstCarryStickAim,
+  carryStickAim,
+  dekePull,
+  dekeStickAim,
+  neutralCarryBlend,
+  neutralCarryStickAim,
+  shotStickAim,
+  skaterBladeCurveX,
+  skaterBladeLiePoint,
+  skillCarryStickAim,
+  stickFrame,
+  type StickAim,
+} from "./stickSide";
 import { kitById, type UniformKit } from "./uniforms";
 import { resolveJerseyCrestUrl } from "./logoLibrary";
 import { useGame } from "./store";
 import { BLUE_X, GOAL_H, GOAL_LINE_X } from "./rink";
-import { applyPoseJoints, DEBUG_POSE_FALLBACK, namedPoseFor, poseHasJoint, stampPoseOverride, type PoseJointId } from "./poseOverrides";
-import { functionViewerGoalie, functionViewerPreview, functionViewerRef, readViewerArgs, runFunctionPreview, viewerFlag, viewerNum } from "./functionViewerGate";
-import { pivotGoalieStickOnKnob, releaseStickFromHand, restoreGoalieStickGrip, setGoalieKnobShift } from "./stickKnobPivot";
+import {
+  applyPoseJoints,
+  DEBUG_POSE_FALLBACK,
+  namedPoseFor,
+  poseHasJoint,
+  stampPoseOverride,
+  type PoseJointId,
+} from "./poseOverrides";
+import {
+  functionViewerGoalie,
+  functionViewerPreview,
+  functionViewerRef,
+  readViewerArgs,
+  runFunctionPreview,
+  viewerFlag,
+  viewerNum,
+} from "./functionViewerGate";
+import {
+  pivotGoalieStickOnKnob,
+  releaseStickFromHand,
+  restoreGoalieStickGrip,
+  setGoalieKnobShift,
+} from "./stickKnobPivot";
 
 export const USER_MARK_INNER = 0.44;
 export const USER_MARK_OUTER = 0.54;
@@ -113,6 +204,14 @@ const GOALIE_SHIN_BACK_Z = -0.012;
 const GOALIE_SHIN_MESH_Z = 0.02;
 /** Center of the shin face. Thigh and knee faces use this so the pad is one plane. */
 const GOALIE_PAD_FACE_Z = GOALIE_SHIN_MESH_Z + (GOALIE_SHIN_FRONT_Z + GOALIE_SHIN_BACK_Z) / 2;
+/** Live and seated pad meshes. The shin collision box uses these same scales. */
+const GOALIE_PAD_THIGH_SCALE: [number, number, number] = [1.42 * 0.8, 0.48 * 1.2, 0.3];
+const GOALIE_PAD_KNEE_SCALE: [number, number, number] = [1.42 * 0.8, 1.25 * 1.2, 0.276923];
+const GOALIE_PAD_ANKLE_SCALE: [number, number, number] = [0.8, 1.2, 0.257143];
+const GOALIE_PAD_THIGH_AT: [number, number, number] = [0, 0.14, GOALIE_PAD_FACE_Z];
+const GOALIE_PAD_KNEE_AT: [number, number, number] = [0, 0.02, GOALIE_PAD_FACE_Z];
+/** Live ankle. The seated ankle sits lower, at y=-0.34. */
+const GOALIE_PAD_ANKLE_LIVE_AT: [number, number, number] = [0, 0.08, GOALIE_PAD_FACE_Z];
 /**
  * Geometry Y in the pad mesh. The mesh stays at y=-HALF_L.
  * Height is 20% over the old 0.30 span. The center stays at 0.07.
@@ -126,7 +225,14 @@ const GOALIE_SHIN_LIFT = 0;
 /** Blade center is 0.06 under the boot; bladeGeo extends another 0.0175. */
 const GOALIE_BOOT_LIFT = 0.06 + 0.0175 - GOALIE_KNEE_DROP;
 
-function goaliePadQuad(pos: number[], nor: number[], a: readonly [number, number, number], b: readonly [number, number, number], c: readonly [number, number, number], d: readonly [number, number, number]) {
+function goaliePadQuad(
+  pos: number[],
+  nor: number[],
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  c: readonly [number, number, number],
+  d: readonly [number, number, number],
+) {
   const e1x = b[0] - a[0];
   const e1y = b[1] - a[1];
   const e1z = b[2] - a[2];
@@ -387,8 +493,18 @@ function catmullBlade(pts: { z: number; y: number }[], nPer: number) {
       const t2 = t * t;
       const t3 = t2 * t;
       out.push({
-        z: 0.5 * (2 * p1.z + (-p0.z + p2.z) * t + (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 + (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3),
-        y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+        z:
+          0.5 *
+          (2 * p1.z +
+            (-p0.z + p2.z) * t +
+            (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
+            (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3),
+        y:
+          0.5 *
+          (2 * p1.y +
+            (-p0.y + p2.y) * t +
+            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
       });
     }
   }
@@ -448,7 +564,11 @@ function bladeVert(x: number, y: number, z: number): [number, number, number] {
 }
 
 /** Keep the part of a closed outline on one side of a z cut. */
-function clipBladeZ(pts: { z: number; y: number }[], limit: number, keepAbove: boolean): { z: number; y: number }[] {
+function clipBladeZ(
+  pts: { z: number; y: number }[],
+  limit: number,
+  keepAbove: boolean,
+): { z: number; y: number }[] {
   const inside = (z: number) => (keepAbove ? z >= limit - 1e-8 : z <= limit + 1e-8);
   const cross = (a: { z: number; y: number }, b: { z: number; y: number }) => {
     const t = (limit - a.z) / (b.z - a.z || 1e-8);
@@ -470,7 +590,10 @@ function clipBladeZ(pts: { z: number; y: number }[], limit: number, keepAbove: b
   return out;
 }
 
-function extrudeBlade(poly: { z: number; y: number }[], inflate: number): THREE.BufferGeometry | null {
+function extrudeBlade(
+  poly: { z: number; y: number }[],
+  inflate: number,
+): THREE.BufferGeometry | null {
   if (poly.length < 3) return null;
   const verts: number[] = [];
   const idx: number[] = [];
@@ -541,7 +664,9 @@ function makeSkaterStickBlade() {
 
 const { blade: skaterBladeGeo, tape: skaterTapeGeo } = makeSkaterStickBlade();
 /** Sole corners after the lie, used to plant the low point without treating the blade as a putter. */
-const SKATER_SOLE_SAMPLES: ReadonlyArray<readonly [number, number, number]> = [0.07, 0.2, 0.318, 0.38].flatMap((z) =>
+const SKATER_SOLE_SAMPLES: ReadonlyArray<readonly [number, number, number]> = [
+  0.07, 0.2, 0.318, 0.38,
+].flatMap((z) =>
   ([-1, 1] as const).map((side) => bladeVert(side * (SKATER_BLADE_HALF + SKATER_TAPE_PAD), 0, z)),
 );
 const knobGeo = new THREE.BoxGeometry(0.036, 0.026, 0.036);
@@ -587,7 +712,15 @@ function BackNumber({
       material.map?.removeEventListener("update", fit);
     };
   }, [material]);
-  return <mesh ref={mesh} geometry={numPlane} material={material} position={position} rotation={[0, Math.PI, 0]} />;
+  return (
+    <mesh
+      ref={mesh}
+      geometry={numPlane}
+      material={material}
+      position={position}
+      rotation={[0, Math.PI, 0]}
+    />
+  );
 }
 
 const crestGeo = new THREE.PlaneGeometry(0.16, 0.16);
@@ -628,7 +761,15 @@ function JerseyCrest({ kitId, y }: { kitId: number; y: number }) {
   const homeCustomMode = useGame((s) => s.jerseyCustomHomeMode);
   const awayCustomMode = useGame((s) => s.jerseyCustomAwayMode);
   const zoom = useGame((s) => s.jerseyLogoZoom);
-  const url = resolveJerseyCrestUrl(kitId, homeKit, awayKit, off, folderMode, homeCustomMode, awayCustomMode);
+  const url = resolveJerseyCrestUrl(
+    kitId,
+    homeKit,
+    awayKit,
+    off,
+    folderMode,
+    homeCustomMode,
+    awayCustomMode,
+  );
   const mat = useMemo(
     () =>
       new THREE.MeshBasicMaterial({
@@ -684,7 +825,13 @@ function JerseyCrest({ kitId, y }: { kitId: number; y: number }) {
   );
   if (!url) return null;
   return (
-    <mesh geometry={crestGeo} material={mat} position={[0, y, CREST_Z]} scale={[zoom, zoom, 1]} renderOrder={2} />
+    <mesh
+      geometry={crestGeo}
+      material={mat}
+      position={[0, y, CREST_Z]}
+      scale={[zoom, zoom, 1]}
+      renderOrder={2}
+    />
   );
 }
 const shadowGeo = new THREE.CircleGeometry(0.42, 16);
@@ -708,8 +855,12 @@ const _parentQ = new THREE.Quaternion();
 const _liftAxis = new THREE.Vector3();
 const _liftPt = new THREE.Vector3();
 const _corner = new THREE.Vector3();
-const _goaliePalmAxis = new THREE.Vector3(0, 0, 1).applyEuler(new THREE.Euler(0.1, 0.16, 0.22)).normalize();
-const _goalieBoardAxis = new THREE.Vector3(1, 0, 0).applyEuler(new THREE.Euler(0.12, 0, 0)).normalize();
+const _goaliePalmAxis = new THREE.Vector3(0, 0, 1)
+  .applyEuler(new THREE.Euler(0.1, 0.16, 0.22))
+  .normalize();
+const _goalieBoardAxis = new THREE.Vector3(1, 0, 0)
+  .applyEuler(new THREE.Euler(0.12, 0, 0))
+  .normalize();
 const _blendQ = new THREE.Quaternion();
 const _blendP = new THREE.Vector3();
 const _euler = new THREE.Euler();
@@ -719,7 +870,10 @@ const _rinkShadowParentQ = new THREE.Quaternion();
 const _rinkShadowZ = new THREE.Vector3();
 const _rinkShadowX = new THREE.Vector3();
 const _rinkShadowWorld = new THREE.Matrix4();
-const _rinkShadowFlat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const _rinkShadowFlat = new THREE.Quaternion().setFromAxisAngle(
+  new THREE.Vector3(1, 0, 0),
+  -Math.PI / 2,
+);
 /** Identity. The mark group's children are already laid flat, so the group itself must not take the shadow's −90° X. */
 const _rinkMarkLevel = new THREE.Quaternion();
 const _shadowCom = new THREE.Vector3();
@@ -953,14 +1107,20 @@ export function applyFarSideCull(material: THREE.Material, reach = FAR_SIDE_REAC
       return;
     }
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vFarOrigin;\nvarying vec3 vFarView;")
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vFarOrigin;\nvarying vec3 vFarView;",
+      )
       .replace(
         "#include <project_vertex>",
         `${origin}
 	vFarView = mvPosition.xyz;`,
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vFarOrigin;\nvarying vec3 vFarView;")
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vFarOrigin;\nvarying vec3 vFarView;",
+      )
       .replace(
         "#include <opaque_fragment>",
         `if (!gl_FrontFacing) discard;
@@ -974,7 +1134,11 @@ export function applyFarSideCull(material: THREE.Material, reach = FAR_SIDE_REAC
   material.customProgramCacheKey = () => `far-side-${reachText}`;
 }
 
-function mat(color: string, extras: THREE.MeshStandardMaterialParameters = {}, reach = FAR_SIDE_REACH) {
+function mat(
+  color: string,
+  extras: THREE.MeshStandardMaterialParameters = {},
+  reach = FAR_SIDE_REACH,
+) {
   const material = new THREE.MeshStandardMaterial({
     color,
     roughness: 0.62,
@@ -987,7 +1151,11 @@ function mat(color: string, extras: THREE.MeshStandardMaterialParameters = {}, r
 }
 
 /** Unlit kit color. The hex is the color on screen, same as the number trim. */
-function basicMat(color: string, extras: THREE.MeshBasicMaterialParameters = {}, reach = FAR_SIDE_REACH) {
+function basicMat(
+  color: string,
+  extras: THREE.MeshBasicMaterialParameters = {},
+  reach = FAR_SIDE_REACH,
+) {
   const material = new THREE.MeshBasicMaterial({ color, ...extras });
   applyFarSideCull(material, reach);
   return material;
@@ -1044,7 +1212,20 @@ function isNearWhite(hex: string): boolean {
 /** Net white against colored leather. A white glove uses the first other kit color. */
 function catcherPocketColor(kit: UniformKit, glove: string): string {
   if (!isNearWhite(glove)) return NET_WHITE;
-  const used = [kit.yoke, kit.pants, kit.stripe, kit.sleeves, kit.socks, kit.gloves, kit.helmet, kit.crowdPri, kit.crowdSec, kit.ribbon, kit.number, kit.numberOutline];
+  const used = [
+    kit.yoke,
+    kit.pants,
+    kit.stripe,
+    kit.sleeves,
+    kit.socks,
+    kit.gloves,
+    kit.helmet,
+    kit.crowdPri,
+    kit.crowdSec,
+    kit.ribbon,
+    kit.number,
+    kit.numberOutline,
+  ];
   for (const c of used) if (!isNearWhite(c)) return c;
   return NET_WHITE;
 }
@@ -1283,7 +1464,11 @@ function wristBot(): [number, number, number] {
   return [-0.08, 0.56, 0.908 + WRIST_REACH_Z];
 }
 const WRIST_CARRY: WristKey = {
-  bot: [-1.15 + Math.sin(CARRY_SHAFT_PITCH) * WRIST_BOT_ALONG, 0.03 + Math.cos(CARRY_SHAFT_PITCH) * WRIST_BOT_ALONG, 0.65],
+  bot: [
+    -1.15 + Math.sin(CARRY_SHAFT_PITCH) * WRIST_BOT_ALONG,
+    0.03 + Math.cos(CARRY_SHAFT_PITCH) * WRIST_BOT_ALONG,
+    0.65,
+  ],
   dir: [Math.sin(CARRY_SHAFT_PITCH), Math.cos(CARRY_SHAFT_PITCH), 0],
   roll: 0,
   yaw: 0,
@@ -1525,7 +1710,11 @@ function wristStickAim(key: WristKey): StickAim {
   const dz = key.dir[2] / m;
   const blade: [number, number, number] = key.flat ? flatWristBlade(dx, dz) : [0, 0, 1];
   return {
-    heel: [key.bot[0] - dx * WRIST_BOT_ALONG, key.bot[1] - dy * WRIST_BOT_ALONG, key.bot[2] - dz * WRIST_BOT_ALONG],
+    heel: [
+      key.bot[0] - dx * WRIST_BOT_ALONG,
+      key.bot[1] - dy * WRIST_BOT_ALONG,
+      key.bot[2] - dz * WRIST_BOT_ALONG,
+    ],
     shaft: [dx, dy, dz],
     blade,
   };
@@ -1543,8 +1732,12 @@ function mountWristAim(body: THREE.Group, aim: StickAim): StickAim {
   _wristMount.updateMatrix();
   _wristInv.copy(_wristMount.matrix).invert();
   _corner.set(aim.heel[0], aim.heel[1], aim.heel[2]).applyMatrix4(_wristInv);
-  _ikTo.set(aim.heel[0] + aim.shaft[0], aim.heel[1] + aim.shaft[1], aim.heel[2] + aim.shaft[2]).applyMatrix4(_wristInv);
-  _ikD1.set(aim.heel[0] + aim.blade[0], aim.heel[1] + aim.blade[1], aim.heel[2] + aim.blade[2]).applyMatrix4(_wristInv);
+  _ikTo
+    .set(aim.heel[0] + aim.shaft[0], aim.heel[1] + aim.shaft[1], aim.heel[2] + aim.shaft[2])
+    .applyMatrix4(_wristInv);
+  _ikD1
+    .set(aim.heel[0] + aim.blade[0], aim.heel[1] + aim.blade[1], aim.heel[2] + aim.blade[2])
+    .applyMatrix4(_wristInv);
   body.updateMatrix();
   _corner.applyMatrix4(body.matrix);
   _ikTo.applyMatrix4(body.matrix);
@@ -1607,7 +1800,16 @@ function wristStance(
   kneeR: number,
   botGrip = SKATER_GRIP_BOT,
 ): Pick<WristKey, "zL" | "zR" | "toeL" | "toeR" | "bz" | "abduct" | "lift" | "botGrip"> {
-  return { zL: wristFootZ(-1, kneeL), zR: wristFootZ(1, kneeR), toeL: 0, toeR: 0, bz: 0, abduct: 0, lift: 0, botGrip };
+  return {
+    zL: wristFootZ(-1, kneeL),
+    zR: wristFootZ(1, kneeR),
+    toeL: 0,
+    toeR: 0,
+    bz: 0,
+    abduct: 0,
+    lift: 0,
+    botGrip,
+  };
 }
 
 /** Cancel the hip swing from pitch and chest yaw so the skates stay near the root. */
@@ -1616,7 +1818,15 @@ function followHinge(hip: number, open: number, pivot = 0): number {
 }
 
 /** Follow only. The release crouch still uses plantThigh so its skates stay put. */
-function plantFollowThigh(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, knee: number, hip: number, toeYaw: number, wantZ: number): number {
+function plantFollowThigh(
+  leg: THREE.Group,
+  shin: THREE.Group | null,
+  boot: THREE.Group | null,
+  knee: number,
+  hip: number,
+  toeYaw: number,
+  wantZ: number,
+): number {
   const root = posedBody(leg.parent)?.parent ?? null;
   let bestT = 0;
   let best = Infinity;
@@ -1662,7 +1872,20 @@ function raiseTrailSkate(leg: THREE.Group, boot: THREE.Group, lift: number) {
   boot.quaternion.slerp(planted, 1 - lift);
 }
 
-function poseWristLeg(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number, knee: number, hip: number, drop: number, flat: boolean, wantZ: number | null = null, toeYaw = 0, lift = 0, pivot = 0) {
+function poseWristLeg(
+  leg: THREE.Group,
+  shin: THREE.Group | null,
+  boot: THREE.Group | null,
+  x: number,
+  knee: number,
+  hip: number,
+  drop: number,
+  flat: boolean,
+  wantZ: number | null = null,
+  toeYaw = 0,
+  lift = 0,
+  pivot = 0,
+) {
   leg.position.set(x, SKATER_HIP_Y, 0);
   const thigh = !flat
     ? strideThigh(knee)
@@ -1700,7 +1923,20 @@ function slapSoleY(boot: THREE.Object3D): number {
 }
 
 /** Knees bent, soles level, thighs abducted from the normal hip sockets. */
-function poseSlapLeg(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number, knee: number, hip: number, side: 1 | -1, wantZ: number, toeYaw = 0, abduct = SLAP_ABDUCT, wide = false, lift = 0) {
+function poseSlapLeg(
+  leg: THREE.Group,
+  shin: THREE.Group | null,
+  boot: THREE.Group | null,
+  x: number,
+  knee: number,
+  hip: number,
+  side: 1 | -1,
+  wantZ: number,
+  toeYaw = 0,
+  abduct = SLAP_ABDUCT,
+  wide = false,
+  lift = 0,
+) {
   leg.position.set(x, SKATER_HIP_Y, 0);
   const spread = side * abduct;
   const body = posedBody(leg.parent);
@@ -1765,7 +2001,10 @@ function watchPoint(head: THREE.Group, body: THREE.Group, x: number, y: number, 
   head.rotation.z = 0;
 }
 
-function wristAfter(elapsed: number, total: number): { phase: "release" | "follow" | "blend"; u: number } {
+function wristAfter(
+  elapsed: number,
+  total: number,
+): { phase: "release" | "follow" | "blend"; u: number } {
   const blend = Math.min(0.2, total);
   const rel = Math.min(0.14, Math.max(0, total - blend) * 0.55);
   const fol = Math.max(0.001, total - blend - rel);
@@ -1778,7 +2017,10 @@ function wristAfter(elapsed: number, total: number): { phase: "release" | "follo
  * Forehand follow window. Most of `total` sits on the shared follow pose.
  * A short release eases in and a short blend leaves. Backhand keeps wristAfter.
  */
-function shotFollowAfter(elapsed: number, total: number): { phase: "release" | "follow" | "blend"; u: number } {
+function shotFollowAfter(
+  elapsed: number,
+  total: number,
+): { phase: "release" | "follow" | "blend"; u: number } {
   const blend = Math.min(0.1, total * 0.16);
   const rel = Math.min(0.08, Math.max(0.03, total * 0.1));
   const fol = Math.max(0.05, total - blend - rel);
@@ -1821,7 +2063,12 @@ const _pokeElbowLocal = new THREE.Vector3(0, -0.28, 0.02);
 const _pokeLeftGlove = new THREE.Vector3(0.02, -0.28, 0.06);
 const _pokeRightGlove = new THREE.Vector3(-0.01, -0.28, 0.07);
 
-function slapFill(bot: [number, number, number], dir: [number, number, number], roll: number, yaw: number): WristKey {
+function slapFill(
+  bot: [number, number, number],
+  dir: [number, number, number],
+  roll: number,
+  yaw: number,
+): WristKey {
   return {
     bot,
     dir,
@@ -1846,21 +2093,45 @@ function slapFill(bot: [number, number, number], dir: [number, number, number], 
   };
 }
 
-function slapFromTop(top: [number, number, number], toBlade: [number, number, number], roll: number, yaw: number): WristKey {
+function slapFromTop(
+  top: [number, number, number],
+  toBlade: [number, number, number],
+  roll: number,
+  yaw: number,
+): WristKey {
   const m = Math.hypot(toBlade[0], toBlade[1], toBlade[2]) || 1;
   const bx = toBlade[0] / m;
   const by = toBlade[1] / m;
   const bz = toBlade[2] / m;
   const slide = SKATER_STICK_LEN * (SKATER_GRIP_TOP - SKATER_GRIP_BOT);
-  return slapFill([top[0] + bx * slide, top[1] + by * slide, top[2] + bz * slide], [-bx, -by, -bz], roll, yaw);
+  return slapFill(
+    [top[0] + bx * slide, top[1] + by * slide, top[2] + bz * slide],
+    [-bx, -by, -bz],
+    roll,
+    yaw,
+  );
 }
 
-function slapFromHeel(heel: [number, number, number], dir: [number, number, number], roll: number, yaw: number): WristKey {
+function slapFromHeel(
+  heel: [number, number, number],
+  dir: [number, number, number],
+  roll: number,
+  yaw: number,
+): WristKey {
   const m = Math.hypot(dir[0], dir[1], dir[2]) || 1;
   const dx = dir[0] / m;
   const dy = dir[1] / m;
   const dz = dir[2] / m;
-  return slapFill([heel[0] + dx * WRIST_BOT_ALONG, heel[1] + dy * WRIST_BOT_ALONG, heel[2] + dz * WRIST_BOT_ALONG], [dx, dy, dz], roll, yaw);
+  return slapFill(
+    [
+      heel[0] + dx * WRIST_BOT_ALONG,
+      heel[1] + dy * WRIST_BOT_ALONG,
+      heel[2] + dz * WRIST_BOT_ALONG,
+    ],
+    [dx, dy, dz],
+    roll,
+    yaw,
+  );
 }
 
 const _slapCarry = carryStickAim();
@@ -1872,19 +2143,37 @@ const SLAP_PLANT = slapFromHeel(_slapCarry.heel, _slapCarry.shaft, 0, 0);
  */
 const SLAP_WIND = slapFromHeel([-0.2854, 1.7173, 0.0264], [0.0841, -0.7665, 0.6368], 0, 0);
 SLAP_WIND.open = SLAP_YAW;
-const SLAP_HIT = slapFromHeel([-0.72, 0.2, 0.72], [0.35, 0.78, -0.5], (48 * Math.PI) / 180, (-36 * Math.PI) / 180);
+const SLAP_HIT = slapFromHeel(
+  [-0.72, 0.2, 0.72],
+  [0.35, 0.78, -0.5],
+  (48 * Math.PI) / 180,
+  (-36 * Math.PI) / 180,
+);
 
 function slapBotSlide(u: number): number {
   const s = u * u * (3 - 2 * u);
   return SKATER_GRIP_BOT + (SLAP_UP - SKATER_GRIP_BOT) * s;
 }
 
-function mixShoulder(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }, u: number) {
+function mixShoulder(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+  u: number,
+) {
   const t = u * u * (3 - 2 * u);
   return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
 }
 
-function slapStick(wind: number, follow: number): { key: WristKey; lock: boolean; bot: number; shR: { x: number; y: number; z: number }; wide: boolean } | null {
+function slapStick(
+  wind: number,
+  follow: number,
+): {
+  key: WristKey;
+  lock: boolean;
+  bot: number;
+  shR: { x: number; y: number; z: number };
+  wide: boolean;
+} | null {
   const loaded = wind > 0.5 ? Math.min(1, (wind - 0.5) / 0.5) : 0;
   const raised = lerpWrist(SLAP_PLANT, SLAP_WIND, loaded);
   if (follow <= 0.02) {
@@ -1916,7 +2205,13 @@ function slapStick(wind: number, follow: number): { key: WristKey; lock: boolean
   if (elapsed < down + hit + fol) {
     const u = (elapsed - down - hit) / fol;
     const key = lerpWrist(SLAP_HIT, WRIST_FOLLOW, u);
-    return { key, lock: false, bot: key.botGrip, shR: mixShoulder(SLAP_SH_R, SLAP_SH_FOLLOW, u), wide: true };
+    return {
+      key,
+      lock: false,
+      bot: key.botGrip,
+      shR: mixShoulder(SLAP_SH_R, SLAP_SH_FOLLOW, u),
+      wide: true,
+    };
   }
   const u = Math.min(1, (elapsed - down - hit - fol) / blend);
   const key = lerpWrist(WRIST_FOLLOW, WRIST_CARRY, u);
@@ -1924,7 +2219,13 @@ function slapStick(wind: number, follow: number): { key: WristKey; lock: boolean
 }
 
 /** Upper arm along dirBody. up lifts the forearm a little above that line. */
-function posePokeStraightArm(arm: THREE.Group, fore: THREE.Group, gloveLocal: THREE.Vector3, dirBody: THREE.Vector3, up = 0) {
+function posePokeStraightArm(
+  arm: THREE.Group,
+  fore: THREE.Group,
+  gloveLocal: THREE.Vector3,
+  dirBody: THREE.Vector3,
+  up = 0,
+) {
   _ikD1.copy(_pokeElbowLocal).normalize();
   const elbowDir = _ikD1.clone();
   _ikTo.copy(gloveLocal).normalize();
@@ -1947,7 +2248,15 @@ function posePokeStraightArm(arm: THREE.Group, fore: THREE.Group, gloveLocal: TH
  * player's right, forearm toward the midline, off the shaft.
  * Places the stick heel. posePoke then writes the authored joint rotations.
  */
-function posePokeReachArms(body: THREE.Group, lArm: THREE.Group, lFore: THREE.Group, rArm: THREE.Group, rFore: THREE.Group, stick: THREE.Group, layout: { len: number }) {
+function posePokeReachArms(
+  body: THREE.Group,
+  lArm: THREE.Group,
+  lFore: THREE.Group,
+  rArm: THREE.Group,
+  rFore: THREE.Group,
+  stick: THREE.Group,
+  layout: { len: number },
+) {
   lArm.position.set(-0.26, 1.46, 0.06);
   rArm.position.set(0.24, 1.46, 0.06);
   _ikN.set(0, -1, 0).applyQuaternion(_gripInv.copy(body.quaternion).invert());
@@ -1996,7 +2305,13 @@ function pokeBodyDrop(pitch: number): number {
 }
 
 /** Sole bottom of the skate blade in root space. Boot pitch cancels hip + thigh + knee. */
-function skateSoleYZ(pitch: number, drop: number, thigh: number, knee: number, pivot = 0): { y: number; z: number } {
+function skateSoleYZ(
+  pitch: number,
+  drop: number,
+  thigh: number,
+  knee: number,
+  pivot = 0,
+): { y: number; z: number } {
   const boot = -(pitch + thigh + knee);
   const rx = (y: number, z: number, a: number) => {
     const c = Math.cos(a);
@@ -2017,7 +2332,15 @@ function skateSoleYZ(pitch: number, drop: number, thigh: number, knee: number, p
   return { y, z };
 }
 
-function plantThigh(pitch: number, drop: number, knee: number, lo: number, hi: number, wantZ: number, pivot = 0): number {
+function plantThigh(
+  pitch: number,
+  drop: number,
+  knee: number,
+  lo: number,
+  hi: number,
+  wantZ: number,
+  pivot = 0,
+): number {
   let bestT = (lo + hi) * 0.5;
   let best = Infinity;
   const score = (t: number) => {
@@ -2040,7 +2363,15 @@ function plantThigh(pitch: number, drop: number, knee: number, lo: number, hi: n
   return bestT;
 }
 
-function posePokeLeg(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number, thigh: number, knee: number, pitch: number) {
+function posePokeLeg(
+  leg: THREE.Group,
+  shin: THREE.Group | null,
+  boot: THREE.Group | null,
+  x: number,
+  thigh: number,
+  knee: number,
+  pitch: number,
+) {
   leg.position.set(x, SKATER_HIP_Y, 0);
   leg.rotation.set(thigh, 0, 0);
   if (shin) shin.rotation.set(knee, 0, 0);
@@ -2070,7 +2401,14 @@ function posePuckDrop(
   const drop = PUCK_DROP_DROP;
   body.position.set(0, torsoPlacedY(body, drop), 0);
   body.rotation.set(pitch, 0, 0);
-  const plant = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number, knee: number, wantZ: number) => {
+  const plant = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    x: number,
+    knee: number,
+    wantZ: number,
+  ) => {
     const side = x < 0 ? -1 : 1;
     const thigh = plantThigh(pitch, drop, knee, -1.7, 0.5, wantZ, torsoPivotY(body));
     leg.position.set(x, SKATER_HIP_Y, 0);
@@ -2103,8 +2441,33 @@ function posePuckDrop(
   _handBot.set(0, layout.len * PUCK_DROP_GRIP_BOT, 0);
   stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, rArm, rFore, 0.24, 1.46, 0.06, _handTop.x, _handTop.y, _handTop.z, 1, true, stick);
-  gripSkaterHand(body, lArm, lFore, -0.26, 1.46, 0.06, _handBot.x, _handBot.y, _handBot.z, -1, true);
+  gripSkaterHand(
+    body,
+    rArm,
+    rFore,
+    0.24,
+    1.46,
+    0.06,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    stick,
+  );
+  gripSkaterHand(
+    body,
+    lArm,
+    lFore,
+    -0.26,
+    1.46,
+    0.06,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+  );
   if (head) {
     head.position.set(0, 1.54, 0.02);
     watchPoint(head, body, world.faceX, 0.1, world.faceZ);
@@ -2189,7 +2552,13 @@ function clearStickOfSkater(
       }
       _ikTo.copy(_corner);
       bodyToLocal(body, _ikTo);
-      if (Math.abs(_ikTo.x) < 0.24 && _ikTo.y > 0.88 && _ikTo.y < 1.56 && _ikTo.z > -0.17 && _ikTo.z < 0.18) {
+      if (
+        Math.abs(_ikTo.x) < 0.24 &&
+        _ikTo.y > 0.88 &&
+        _ikTo.y < 1.56 &&
+        _ikTo.z > -0.17 &&
+        _ikTo.z < 0.18
+      ) {
         shift += 0.03;
       }
     }
@@ -2224,7 +2593,12 @@ function poseFaceoffDraw(
   const drop = DRAW_DROP;
   body.position.set(0, torsoPlacedY(body, drop), -DRAW_HEAD_OVER_ROOT);
   body.rotation.set(pitch, 0, 0);
-  const plant = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, side: 1 | -1) => {
+  const plant = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    side: 1 | -1,
+  ) => {
     const front = side === inside;
     const knee = front ? DRAW_KNEE_F : DRAW_KNEE_B;
     const toe = front ? DRAW_TOE_F : DRAW_TOE_B;
@@ -2267,8 +2641,33 @@ function poseFaceoffDraw(
   _handBot.set(0, layout.len * DRAW_GRIP_BOT, 0);
   stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, rArm, rFore, 0.24, 1.46, 0.06, _handTop.x, _handTop.y, _handTop.z, 1, true, stick);
-  gripSkaterHand(body, lArm, lFore, -0.26, 1.46, 0.06, _handBot.x, _handBot.y, _handBot.z, -1, true);
+  gripSkaterHand(
+    body,
+    rArm,
+    rFore,
+    0.24,
+    1.46,
+    0.06,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    stick,
+  );
+  gripSkaterHand(
+    body,
+    lArm,
+    lFore,
+    -0.26,
+    1.46,
+    0.06,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+  );
   if (head) {
     head.position.set(0, 1.54, 0.02);
     watchPoint(head, body, world.faceX, 0.04, world.faceZ);
@@ -2313,7 +2712,12 @@ function poseSkaterReady(
   body.position.z = mix(body.position.z, 0);
   body.rotation.x = mix(body.rotation.x, pitch);
   body.rotation.z = mix(body.rotation.z, 0);
-  const plant = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number) => {
+  const plant = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    x: number,
+  ) => {
     leg.position.x = mix(leg.position.x, x);
     leg.position.y = SKATER_HIP_Y;
     leg.position.z = mix(leg.position.z, 0);
@@ -2354,8 +2758,33 @@ function poseSkaterReady(
   _handBot.set(0, layout.len * READY_GRIP_BOT, 0);
   stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, rArm, rFore, 0.24, 1.46, 0.06, _handTop.x, _handTop.y, _handTop.z, 1, true, stick);
-  gripSkaterHand(body, lArm, lFore, -0.26, 1.46, 0.06, _handBot.x, _handBot.y, _handBot.z, -1, true);
+  gripSkaterHand(
+    body,
+    rArm,
+    rFore,
+    0.24,
+    1.46,
+    0.06,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    stick,
+  );
+  gripSkaterHand(
+    body,
+    lArm,
+    lFore,
+    -0.26,
+    1.46,
+    0.06,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+  );
   if (head) {
     head.position.set(0, 1.54, 0.02);
     head.rotation.order = "XYZ";
@@ -2395,7 +2824,15 @@ function poseNeutralCarry(
   body.rotation.x = mix(body.rotation.x, NEUTRAL_PITCH);
   body.rotation.y = mix(body.rotation.y, 0);
   body.rotation.z = mix(body.rotation.z, 0);
-  const plant = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, side: 1 | -1, thigh: number, knee: number, toe: number) => {
+  const plant = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    side: 1 | -1,
+    thigh: number,
+    knee: number,
+    toe: number,
+  ) => {
     leg.position.x = mix(leg.position.x, side * NEUTRAL_STANCE);
     leg.position.y = SKATER_HIP_Y;
     leg.position.z = mix(leg.position.z, 0);
@@ -2448,8 +2885,33 @@ function poseNeutralCarry(
   stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
   const fade = 1 - w;
-  gripSkaterHand(body, rArm, rFore, 0.24 + shX * fade, 1.46, 0.06 + armZ * fade, _handTop.x, _handTop.y, _handTop.z, 1, true, stick);
-  gripSkaterHand(body, lArm, lFore, -0.26 + shX * fade, 1.46, 0.06 - armZ * fade, _handBot.x, _handBot.y, _handBot.z, -1, true);
+  gripSkaterHand(
+    body,
+    rArm,
+    rFore,
+    0.24 + shX * fade,
+    1.46,
+    0.06 + armZ * fade,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    stick,
+  );
+  gripSkaterHand(
+    body,
+    lArm,
+    lFore,
+    -0.26 + shX * fade,
+    1.46,
+    0.06 - armZ * fade,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+  );
   if (head) {
     _blendQ.copy(head.quaternion);
     head.position.set(0, 1.54, 0.02);
@@ -2467,7 +2929,13 @@ function poseNeutralCarry(
  * plantThigh ignores abduct and toe yaw, so the sole is sampled on the rig chain.
  * The far crossing (straight leg, z past 0.8) loses to wantZ.
  */
-function burstPlantThigh(knee: number, side: 1 | -1, toe: number, wantZ: number, pivot = 0): number {
+function burstPlantThigh(
+  knee: number,
+  side: 1 | -1,
+  toe: number,
+  wantZ: number,
+  pivot = 0,
+): number {
   _burstBody.position.set(0, BURST_DROP + pivot, 0);
   _burstFrame.position.set(0, -pivot, 0);
   _burstBody.rotation.set(BURST_PITCH, 0, 0);
@@ -2542,7 +3010,12 @@ function poseBurstCarry(
   body.rotation.x = mix(body.rotation.x, BURST_PITCH);
   body.rotation.y = mix(body.rotation.y, 0);
   body.rotation.z = mix(body.rotation.z, 0);
-  const plant = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, side: 1 | -1) => {
+  const plant = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    side: 1 | -1,
+  ) => {
     const drive = side < 0 ? sin : -sin;
     const u = drive * 0.5 + 0.5;
     const knee = BURST_KNEE_B + (BURST_KNEE_F - BURST_KNEE_B) * u;
@@ -2602,8 +3075,33 @@ function poseBurstCarry(
   _handBot.set(0, layout.len * SKATER_GRIP_BOT, 0);
   stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, rArm, rFore, 0.24, 1.46, 0.06, _handTop.x, _handTop.y, _handTop.z, 1, true, stick);
-  gripSkaterHand(body, lArm, lFore, -0.26, 1.46, 0.06, _handBot.x, _handBot.y, _handBot.z, -1, true);
+  gripSkaterHand(
+    body,
+    rArm,
+    rFore,
+    0.24,
+    1.46,
+    0.06,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    stick,
+  );
+  gripSkaterHand(
+    body,
+    lArm,
+    lFore,
+    -0.26,
+    1.46,
+    0.06,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+  );
   if (head) {
     _blendQ.copy(head.quaternion);
     head.position.set(0, 1.54, 0.02);
@@ -2656,7 +3154,16 @@ function checkBoot(pitch: number, thigh: number, knee: number, dorsi: number): n
  * Blade heel in root Y. Dorsi raises the toe; the heel stays the contact.
  * Body rotation is Euler XYZ, so yaw after the hip pitch changes this height when hipX is not 0.
  */
-function checkHeelY(pitch: number, drop: number, thigh: number, knee: number, dorsi: number, yaw = 0, hipX = 0, pivot = 0): number {
+function checkHeelY(
+  pitch: number,
+  drop: number,
+  thigh: number,
+  knee: number,
+  dorsi: number,
+  yaw = 0,
+  hipX = 0,
+  pivot = 0,
+): number {
   const boot = checkBoot(pitch, thigh, knee, dorsi);
   const rx = (y: number, z: number, a: number) => {
     const c = Math.cos(a);
@@ -2679,7 +3186,15 @@ function checkHeelY(pitch: number, drop: number, thigh: number, knee: number, do
   return sp * sy * hipX + cp * y - sp * cy * z + drop + pivot;
 }
 
-function plantCheckThigh(pitch: number, drop: number, knee: number, dorsi: number, yaw = 0, hipX = 0, pivot = 0): number {
+function plantCheckThigh(
+  pitch: number,
+  drop: number,
+  knee: number,
+  dorsi: number,
+  yaw = 0,
+  hipX = 0,
+  pivot = 0,
+): number {
   let bestT = 0;
   let best = Infinity;
   const step = (a: number, b: number, n: number) => {
@@ -2697,7 +3212,14 @@ function plantCheckThigh(pitch: number, drop: number, knee: number, dorsi: numbe
   return bestT;
 }
 
-function checkPlant(pitch: number, knee: number, dorsi: number, yaw = 0, hipX = 0, pivot = 0): { drop: number; thigh: number } {
+function checkPlant(
+  pitch: number,
+  knee: number,
+  dorsi: number,
+  yaw = 0,
+  hipX = 0,
+  pivot = 0,
+): { drop: number; thigh: number } {
   let thigh = plantCheckThigh(pitch, 0, knee, dorsi, yaw, hipX, pivot);
   let drop = 0.02 - checkHeelY(pitch, 0, thigh, knee, dorsi, yaw, hipX, pivot);
   thigh = plantCheckThigh(pitch, drop, knee, dorsi, yaw, hipX, pivot);
@@ -3023,7 +3545,23 @@ function orientTopHand(body: THREE.Object3D, fore: THREE.Object3D, stick: THREE.
   glove.quaternion.copy(_gripInv).multiply(_gripQ);
 }
 
-function gripSkaterHand(body: THREE.Group, arm: THREE.Group, fore: THREE.Group, sx: number, sy: number, sz: number, gx: number, gy: number, gz: number, poleSign: number, coincide = false, stick: THREE.Object3D | null = null, pole: THREE.Vector3 | null = null, freeElbow = false, bendScale = 1) {
+function gripSkaterHand(
+  body: THREE.Group,
+  arm: THREE.Group,
+  fore: THREE.Group,
+  sx: number,
+  sy: number,
+  sz: number,
+  gx: number,
+  gy: number,
+  gz: number,
+  poleSign: number,
+  coincide = false,
+  stick: THREE.Object3D | null = null,
+  pole: THREE.Vector3 | null = null,
+  freeElbow = false,
+  bendScale = 1,
+) {
   arm.position.set(sx, sy, sz);
   const ox = poleSign < 0 ? 0.02 : -0.01;
   const oz = poleSign < 0 ? 0.06 : 0.07;
@@ -3091,7 +3629,22 @@ function clampHandOutsideTorso(
   return { x: tx, y: ty, z: tz };
 }
 
-function poseArmIk(arm: THREE.Group, fore: THREE.Group | null, sx: number, sy: number, sz: number, tx: number, ty: number, tz: number, poleSign: number, allowFront = false, fitGlove = false, pole: THREE.Vector3 | null = null, freeElbow = false, bendScale = 1) {
+function poseArmIk(
+  arm: THREE.Group,
+  fore: THREE.Group | null,
+  sx: number,
+  sy: number,
+  sz: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  poleSign: number,
+  allowFront = false,
+  fitGlove = false,
+  pole: THREE.Vector3 | null = null,
+  freeElbow = false,
+  bendScale = 1,
+) {
   const clamped = clampHandOutsideTorso(tx, ty, tz, poleSign, allowFront || fitGlove);
   tx = clamped.x;
   ty = clamped.y;
@@ -3152,7 +3705,12 @@ function poseArmIk(arm: THREE.Group, fore: THREE.Group | null, sx: number, sy: n
   }
 }
 
-function poseStickOneHand(stick: THREE.Group, parent: THREE.Group, hand: THREE.Group, layout: { len: number }) {
+function poseStickOneHand(
+  stick: THREE.Group,
+  parent: THREE.Group,
+  hand: THREE.Group,
+  layout: { len: number },
+) {
   parent.updateWorldMatrix(true, false);
   hand.updateWorldMatrix(true, false);
   _handTop.set(0.02, -0.28, 0.06);
@@ -3172,7 +3730,18 @@ function poseStickOneHand(stick: THREE.Group, parent: THREE.Group, hand: THREE.G
   stick.position.set(_handTop.x - _ikD2.x, _handTop.y - _ikD2.y, _handTop.z - _ikD2.z);
 }
 
-function poseGloveAt(body: THREE.Group, arm: THREE.Group, fore: THREE.Group, sx: number, sy: number, sz: number, gx: number, gy: number, gz: number, poleSign: number): void {
+function poseGloveAt(
+  body: THREE.Group,
+  arm: THREE.Group,
+  fore: THREE.Group,
+  sx: number,
+  sy: number,
+  sz: number,
+  gx: number,
+  gy: number,
+  gz: number,
+  poleSign: number,
+): void {
   const ox = poleSign < 0 ? 0.02 : -0.01;
   const oz = poleSign < 0 ? 0.06 : 0.07;
   let tx = gx;
@@ -3271,7 +3840,12 @@ function poseCheerReach(
  * Cheer only. Inverted one-hand grip: local +Y (the knob) points down from the
  * player's left glove, so the blade group sits above the knob.
  */
-function poseCheerStick(stick: THREE.Group, parent: THREE.Object3D, hand: THREE.Group, layout: { len: number }) {
+function poseCheerStick(
+  stick: THREE.Group,
+  parent: THREE.Object3D,
+  hand: THREE.Group,
+  layout: { len: number },
+) {
   parent.updateWorldMatrix(true, false);
   hand.updateWorldMatrix(true, false);
   _handTop.set(-0.01, -0.28, 0.07);
@@ -3315,7 +3889,12 @@ function poseCheer(
   const pitch = CHEER_PITCH;
   body.position.set(0, torsoPlacedY(body, CHEER_DROP), 0);
   body.rotation.set(pitch, 0, 0);
-  const plant = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, side: 1 | -1) => {
+  const plant = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    side: 1 | -1,
+  ) => {
     const drive = side < 0 ? glide : -glide;
     const u = drive * 0.5 + 0.5;
     const knee = CHEER_KNEE_B + (CHEER_KNEE_F - CHEER_KNEE_B) * u;
@@ -3361,7 +3940,15 @@ function poseCheer(
   }
 }
 
-function poseGoalieCheer(s: Skater, body: THREE.Group, lArm: THREE.Group, rArm: THREE.Group, lFore: THREE.Group | null, rFore: THREE.Group | null, stick: THREE.Group | null) {
+function poseGoalieCheer(
+  s: Skater,
+  body: THREE.Group,
+  lArm: THREE.Group,
+  rArm: THREE.Group,
+  lFore: THREE.Group | null,
+  rFore: THREE.Group | null,
+  stick: THREE.Group | null,
+) {
   body.position.y = torsoPlacedY(body, 0);
   body.rotation.set(-0.1, 0, 0);
   const pump = (Math.sin(world.time * 5.4 + s.id) + 1) * 0.5;
@@ -3382,7 +3969,9 @@ function poseGoalieCheer(s: Skater, body: THREE.Group, lArm: THREE.Group, rArm: 
  * `front` is the shooter-facing face. `stick` / `glove` are catcher-axis centers
  * (body +X is the catcher, so the stick pad is negative).
  */
-function goaliePadLane(root: THREE.Object3D): { front: number; stick: number; glove: number } | null {
+function goaliePadLane(
+  root: THREE.Object3D,
+): { front: number; stick: number; glove: number } | null {
   const stickPad = root.getObjectByName("goalieStickPad");
   const glovePad = root.getObjectByName("goalieGlovePad");
   if (!stickPad || !glovePad) return null;
@@ -3425,7 +4014,14 @@ function goalieLat(s: Skater, root: THREE.Object3D): number {
   return Math.max(-1, Math.min(1, lat / 3));
 }
 
-function poseGoalieArms(s: Skater, l: THREE.Group, r: THREE.Group, lf: THREE.Group | null, rf: THREE.Group | null, cover: number) {
+function poseGoalieArms(
+  s: Skater,
+  l: THREE.Group,
+  r: THREE.Group,
+  lf: THREE.Group | null,
+  rf: THREE.Group | null,
+  cover: number,
+) {
   const body = posedBody(l.parent);
   const root = body?.parent;
   if (!body || !root || !lf || !rf) return;
@@ -3433,7 +4029,10 @@ function poseGoalieArms(s: Skater, l: THREE.Group, r: THREE.Group, lf: THREE.Gro
   const lat = goalieLat(s, root);
   const flash = Math.max(0, s.gloveFlash);
   const flashUp = flash > 0.55 ? 1 : flash > 0.12 ? (flash - 0.12) / 0.43 : 0;
-  const high = Math.max(flashUp, Math.max(0, Math.min(1, (world.puck.y - 0.08) / Math.max(0.4, GOAL_H - 0.18))));
+  const high = Math.max(
+    flashUp,
+    Math.max(0, Math.min(1, (world.puck.y - 0.08) / Math.max(0.4, GOAL_H - 0.18))),
+  );
   root.updateWorldMatrix(true, true);
   _ikD1.set(0, 0, 1).applyQuaternion(root.getWorldQuaternion(_parentQ));
   _ikD1.y = 0;
@@ -3471,11 +4070,57 @@ function poseGoalieArms(s: Skater, l: THREE.Group, r: THREE.Group, lf: THREE.Gro
   _corner.copy(_ikD1).addScaledVector(_liftAxis, 0.32 + high * 0.35);
   // Catcher on body +X (r). Blocker and stick on body −X (l).
   // Check, root yaw π/2: grip world z = −GOALIE_GRIP.x > 0, pocket world z < 0.
-  poseGoalieHand(body, r, rf, 0.34, 1.46, 0.1, gloveX, gloveY, gloveZ, 1, 0.34, 0.02, -0.32, 0.02, _goaliePalmAxis, _corner.x, _corner.y, _corner.z, true);
-  poseGoalieHand(body, l, lf, -0.28, 1.42, 0.08, gripX, gripY, gripZ, -1, 0.24, 0.03, -0.22, 0.05, _goalieBoardAxis, fwdX, fwdY, fwdZ, false);
+  poseGoalieHand(
+    body,
+    r,
+    rf,
+    0.34,
+    1.46,
+    0.1,
+    gloveX,
+    gloveY,
+    gloveZ,
+    1,
+    0.34,
+    0.02,
+    -0.32,
+    0.02,
+    _goaliePalmAxis,
+    _corner.x,
+    _corner.y,
+    _corner.z,
+    true,
+  );
+  poseGoalieHand(
+    body,
+    l,
+    lf,
+    -0.28,
+    1.42,
+    0.08,
+    gripX,
+    gripY,
+    gripZ,
+    -1,
+    0.24,
+    0.03,
+    -0.22,
+    0.05,
+    _goalieBoardAxis,
+    fwdX,
+    fwdY,
+    fwdZ,
+    false,
+  );
 }
 
-function poseGoalieStance(s: Skater, l: THREE.Group, r: THREE.Group, lf: THREE.Group | null, rf: THREE.Group | null) {
+function poseGoalieStance(
+  s: Skater,
+  l: THREE.Group,
+  r: THREE.Group,
+  lf: THREE.Group | null,
+  rf: THREE.Group | null,
+) {
   poseGoalieArms(s, l, r, lf, rf, s.coverPose);
 }
 
@@ -3496,7 +4141,13 @@ function carryGoalieStick(stick: THREE.Group, cover: number) {
   pivotGoalieStickOnKnob(stick);
 }
 
-function poseGoalieStick(stick: THREE.Group, cover: number, s: Skater, gloveArm: THREE.Object3D | null = null, gloveFore: THREE.Object3D | null = null) {
+function poseGoalieStick(
+  stick: THREE.Group,
+  cover: number,
+  s: Skater,
+  gloveArm: THREE.Object3D | null = null,
+  gloveFore: THREE.Object3D | null = null,
+) {
   const fore = stick.parent;
   const body = posedBody(fore?.parent?.parent ?? null);
   const root = body?.parent ?? null;
@@ -3509,7 +4160,18 @@ function poseGoalieStick(stick: THREE.Group, cover: number, s: Skater, gloveArm:
   }
   if (goaliePlaysPuck(s) && fore.parent && gloveArm && gloveFore) {
     const lane = goaliePadLane(root);
-    poseGoaliePlay(fore.parent, fore, gloveArm, gloveFore, stick, world.puck.x, world.puck.z, lane?.front ?? 0.42, _goaliePalmAxis, _goalieBoardAxis);
+    poseGoaliePlay(
+      fore.parent,
+      fore,
+      gloveArm,
+      gloveFore,
+      stick,
+      world.puck.x,
+      world.puck.z,
+      lane?.front ?? 0.42,
+      _goaliePalmAxis,
+      _goalieBoardAxis,
+    );
     pivotGoalieStickOnKnob(stick);
     return;
   }
@@ -3644,7 +4306,11 @@ function stickLowPoint(stick: THREE.Object3D, out: THREE.Vector3): number {
     const bb = geo.boundingBox;
     if (!bb) return;
     for (let i = 0; i < 8; i++) {
-      _corner.set(i & 1 ? bb.max.x : bb.min.x, i & 2 ? bb.max.y : bb.min.y, i & 4 ? bb.max.z : bb.min.z);
+      _corner.set(
+        i & 1 ? bb.max.x : bb.min.x,
+        i & 2 ? bb.max.y : bb.min.y,
+        i & 4 ? bb.max.z : bb.min.z,
+      );
       mesh.localToWorld(_corner);
       if (_corner.y < best) {
         best = _corner.y;
@@ -3710,7 +4376,12 @@ function poseGoalieShin(body: THREE.Group, leg: THREE.Group, shin: THREE.Group, 
 }
 
 /** Upright skate at the end of the shin, toe out, blade on the knee's ice line. */
-function poseGoalieBoot(root: THREE.Object3D, shin: THREE.Object3D, boot: THREE.Group, side: number) {
+function poseGoalieBoot(
+  root: THREE.Object3D,
+  shin: THREE.Object3D,
+  boot: THREE.Group,
+  side: number,
+) {
   root.updateWorldMatrix(true, true);
   root.getWorldQuaternion(_rootQ);
   _bootY.set(0, 1, 0);
@@ -3753,7 +4424,17 @@ function tuckGoaliePadToSkate(shin: THREE.Object3D | null, boot: THREE.Object3D 
   }
 }
 
-function poseGoaliePads(s: Skater, root: THREE.Group, body: THREE.Group | null, lLeg: THREE.Group | null, rLeg: THREE.Group | null, lShin: THREE.Group | null, rShin: THREE.Group | null, lBoot: THREE.Group | null, rBoot: THREE.Group | null) {
+function poseGoaliePads(
+  s: Skater,
+  root: THREE.Group,
+  body: THREE.Group | null,
+  lLeg: THREE.Group | null,
+  rLeg: THREE.Group | null,
+  lShin: THREE.Group | null,
+  rShin: THREE.Group | null,
+  lBoot: THREE.Group | null,
+  rBoot: THREE.Group | null,
+) {
   const cover = Math.min(1, Math.max(0, s.coverPose));
   const struckY = s.struck > 0.2 ? -0.18 * Math.min(1, s.struck) : 0;
   const diveU = s.dive > 0.04 ? Math.min(1, s.dive / 0.95) : 0;
@@ -3763,15 +4444,47 @@ function poseGoaliePads(s: Skater, root: THREE.Group, body: THREE.Group | null, 
   const playing = goaliePlaysPuck(s);
   const zKind = playing ? null : goalieZKind(s);
   if (playing && body && lLeg && rLeg && lShin && rShin) {
-    poseGoalieZLimbs(root, body, lLeg, rLeg, lShin, rShin, lBoot, rBoot, GOALIE_Z.perimeter, s.bank * 0.15);
+    poseGoalieZLimbs(
+      root,
+      body,
+      lLeg,
+      rLeg,
+      lShin,
+      rShin,
+      lBoot,
+      rBoot,
+      GOALIE_Z.perimeter,
+      s.bank * 0.15,
+    );
     tuckGoaliePadToSkate(lShin, lBoot);
     tuckGoaliePadToSkate(rShin, rBoot);
   } else if (zKind === "butterfly" && body && lLeg && rLeg && lShin && rShin) {
-    poseGoalieButterflyStanceLimbs(root, body, lLeg, rLeg, lShin, rShin, lBoot, rBoot, s.bank * 0.15);
+    poseGoalieButterflyStanceLimbs(
+      root,
+      body,
+      lLeg,
+      rLeg,
+      lShin,
+      rShin,
+      lBoot,
+      rBoot,
+      s.bank * 0.15,
+    );
     tuckGoaliePadToSkate(lShin, lBoot);
     tuckGoaliePadToSkate(rShin, rBoot);
   } else if (zKind && body && lLeg && rLeg && lShin && rShin) {
-    poseGoalieZLimbs(root, body, lLeg, rLeg, lShin, rShin, lBoot, rBoot, GOALIE_Z[zKind], s.bank * 0.15);
+    poseGoalieZLimbs(
+      root,
+      body,
+      lLeg,
+      rLeg,
+      lShin,
+      rShin,
+      lBoot,
+      rBoot,
+      GOALIE_Z[zKind],
+      s.bank * 0.15,
+    );
     tuckGoaliePadToSkate(lShin, lBoot);
     tuckGoaliePadToSkate(rShin, rBoot);
   } else if (goalieButterflyPose(s) && body && lLeg && rLeg && lShin && rShin) {
@@ -3788,7 +4501,13 @@ function poseGoaliePads(s: Skater, root: THREE.Group, body: THREE.Group | null, 
       body.rotation.z = s.bank * (1 - cover) * 0.4 * (1 - diveU);
       body.rotation.y = 0;
     }
-    const poseLeg = (leg: THREE.Group | null, shin: THREE.Group | null, boot: THREE.Group | null, side: number, pad: number) => {
+    const poseLeg = (
+      leg: THREE.Group | null,
+      shin: THREE.Group | null,
+      boot: THREE.Group | null,
+      side: number,
+      pad: number,
+    ) => {
       if (!leg) return;
       const kick = Math.max(0, pad - 0.17) * (1 - cover);
       const hipX = 0.2 + 0.06 * cover + kick * 0.05;
@@ -3828,7 +4547,18 @@ function poseGoaliePads(s: Skater, root: THREE.Group, body: THREE.Group | null, 
   if (low < Infinity) root.position.y = 0.02 - low + struckY;
 }
 
-function poseGoalieCover(s: Skater, _root: THREE.Group, _body: THREE.Group | null, _lLeg: THREE.Group | null, _rLeg: THREE.Group | null, lArm: THREE.Group | null, rArm: THREE.Group | null, lFore: THREE.Group | null, rFore: THREE.Group | null, stick: THREE.Group | null): boolean {
+function poseGoalieCover(
+  s: Skater,
+  _root: THREE.Group,
+  _body: THREE.Group | null,
+  _lLeg: THREE.Group | null,
+  _rLeg: THREE.Group | null,
+  lArm: THREE.Group | null,
+  rArm: THREE.Group | null,
+  lFore: THREE.Group | null,
+  rFore: THREE.Group | null,
+  stick: THREE.Group | null,
+): boolean {
   const cover = Math.min(1, Math.max(0, s.coverPose));
   if (cover < 0.08) return false;
   if (lArm && rArm) poseGoalieArms(s, lArm, rArm, lFore, rFore, cover);
@@ -3859,7 +4589,12 @@ function tumbleRoot(struck: number, spinAmt: number, yaw: number) {
  * Parent pitch, roll, and a non-uniform scale shear a position/quaternion/scale
  * into a tilted ellipse, so the matrix is written directly.
  */
-function plantRinkShadowAt(shadow: THREE.Object3D, worldX: number, worldZ: number, uniform: number) {
+function plantRinkShadowAt(
+  shadow: THREE.Object3D,
+  worldX: number,
+  worldZ: number,
+  uniform: number,
+) {
   const parent = shadow.parent;
   if (!parent) return;
   parent.updateWorldMatrix(true, false);
@@ -3892,6 +4627,269 @@ function plantRinkShadow(shadow: THREE.Object3D, localX: number, localZ: number,
   plantRinkShadowAt(shadow, worldX, worldZ, uniform);
 }
 
+type LocalBox = { cx: number; cy: number; cz: number; hx: number; hy: number; hz: number };
+
+const _placeP = new THREE.Vector3();
+const _placeE = new THREE.Euler();
+const _placeQ = new THREE.Quaternion();
+const _placeS = new THREE.Vector3();
+const _placeM = new THREE.Matrix4();
+const _placeCorner = new THREE.Vector3();
+
+function geometryLocalBox(geo: THREE.BufferGeometry): LocalBox {
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const b = geo.boundingBox;
+  if (!b) return { cx: 0, cy: 0, cz: 0, hx: 0, hy: 0, hz: 0 };
+  return {
+    cx: (b.min.x + b.max.x) / 2,
+    cy: (b.min.y + b.max.y) / 2,
+    cz: (b.min.z + b.max.z) / 2,
+    hx: (b.max.x - b.min.x) / 2,
+    hy: (b.max.y - b.min.y) / 2,
+    hz: (b.max.z - b.min.z) / 2,
+  };
+}
+
+/** Axis-aligned bounds of `box` after `matrix`. Used once, while building the static local prisms. */
+function transformLocalBox(box: LocalBox, matrix: THREE.Matrix4): LocalBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const x of [box.cx - box.hx, box.cx + box.hx]) {
+    for (const y of [box.cy - box.hy, box.cy + box.hy]) {
+      for (const z of [box.cz - box.hz, box.cz + box.hz]) {
+        _placeCorner.set(x, y, z).applyMatrix4(matrix);
+        if (_placeCorner.x < minX) minX = _placeCorner.x;
+        if (_placeCorner.y < minY) minY = _placeCorner.y;
+        if (_placeCorner.z < minZ) minZ = _placeCorner.z;
+        if (_placeCorner.x > maxX) maxX = _placeCorner.x;
+        if (_placeCorner.y > maxY) maxY = _placeCorner.y;
+        if (_placeCorner.z > maxZ) maxZ = _placeCorner.z;
+      }
+    }
+  }
+  return {
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    cz: (minZ + maxZ) / 2,
+    hx: (maxX - minX) / 2,
+    hy: (maxY - minY) / 2,
+    hz: (maxZ - minZ) / 2,
+  };
+}
+
+/**
+ * Geometry box in a parent frame. Position, rotation, and scale match the mesh JSX.
+ * The parent's own rotation stays out of this box; it is sampled from the world matrix.
+ */
+function placedGeoBox(
+  geo: THREE.BufferGeometry,
+  position: readonly [number, number, number],
+  rotation: readonly [number, number, number] = [0, 0, 0],
+  scale: readonly [number, number, number] = [1, 1, 1],
+): LocalBox {
+  _placeP.set(position[0], position[1], position[2]);
+  _placeE.set(rotation[0], rotation[1], rotation[2]);
+  _placeQ.setFromEuler(_placeE);
+  _placeS.set(scale[0], scale[1], scale[2]);
+  _placeM.compose(_placeP, _placeQ, _placeS);
+  return transformLocalBox(geometryLocalBox(geo), _placeM);
+}
+
+function unionLocal(boxes: LocalBox[]): LocalBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const b of boxes) {
+    if (b.cx - b.hx < minX) minX = b.cx - b.hx;
+    if (b.cy - b.hy < minY) minY = b.cy - b.hy;
+    if (b.cz - b.hz < minZ) minZ = b.cz - b.hz;
+    if (b.cx + b.hx > maxX) maxX = b.cx + b.hx;
+    if (b.cy + b.hy > maxY) maxY = b.cy + b.hy;
+    if (b.cz + b.hz > maxZ) maxZ = b.cz + b.hz;
+  }
+  return {
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    cz: (minZ + maxZ) / 2,
+    hx: (maxX - minX) / 2,
+    hy: (maxY - minY) / 2,
+    hz: (maxZ - minZ) / 2,
+  };
+}
+
+/**
+ * Upper arm in the arm group. upperArmGeo hangs at (0, -0.14, 0.02).
+ * Kit 0 splits that prism into two Z halves; the outer box is the same.
+ */
+const ARM_PRISM = placedGeoBox(upperArmGeo, [0, -0.14, 0.02]);
+/**
+ * Forearm in the forearm group. forearmGeo hangs at (0, -0.13, 0.03).
+ * Kit 0 splits that prism and ends about 1 mm shallower in Z.
+ */
+const FORE_PRISM = placedGeoBox(forearmGeo, [0, -0.13, 0.03]);
+/**
+ * Blocker group. The glove is rolled −π/2 about Z so its large face meets the board.
+ * The board and trim stay on local +X. The group's own Rx(0.12) is in the world matrix.
+ */
+const BLOCKER_PRISM = unionLocal([
+  placedGeoBox(gloveGeo, [0, 0, 0], BLOCKER_GLOVE_ROLL),
+  placedGeoBox(blockerBoardGeo, BLOCKER_BOARD_AT),
+  placedGeoBox(blockerTrimGeo, BLOCKER_TRIM_AT),
+]);
+
+/** Four pad faces on one shin. The sock and the boot stay out of this box. */
+function shinPadLocal(side: -1 | 1): LocalBox {
+  return unionLocal([
+    placedGeoBox(goaliePadThighGeo, GOALIE_PAD_THIGH_AT, [0, 0, 0], GOALIE_PAD_THIGH_SCALE),
+    placedGeoBox(goaliePadKneeGeo, GOALIE_PAD_KNEE_AT, [0, 0, 0], GOALIE_PAD_KNEE_SCALE),
+    placedGeoBox(goaliePadShinGeo, [
+      side * GOALIE_SHIN_LIFT,
+      -GOALIE_SHIN_HALF_L,
+      GOALIE_SHIN_MESH_Z,
+    ]),
+    placedGeoBox(goaliePadAnkleGeo, GOALIE_PAD_ANKLE_LIVE_AT, [0, 0, 0], GOALIE_PAD_ANKLE_SCALE),
+  ]);
+}
+
+const SHIN_PAD_L = shinPadLocal(-1);
+const SHIN_PAD_R = shinPadLocal(1);
+const TORSO_PRISM = geometryLocalBox(torsoGeo);
+const YOKE_PRISM = geometryLocalBox(yokeTopGeo);
+const HELMET_PRISM = geometryLocalBox(helmetGeo);
+const CATCHER_PRISM = geometryLocalBox(goalieCatcherGeo);
+const ICE_PRISM = geometryLocalBox(goalieIceGeo);
+/** Goalie pants mesh. pantsGeo is 0.414 × 0.144 × 0.24, centered on the mesh. */
+const PANTS_PRISM = geometryLocalBox(pantsGeo);
+/** Goalie boot mesh. goalieBootGeo is 0.16 × 0.09 × 0.28, centered on the mesh. */
+const BOOT_PRISM = geometryLocalBox(goalieBootGeo);
+/** Wide paddle mesh. goaliePaddleGeo is 0.1 × 0.5 × 0.04. The mesh scale is in the world matrix. */
+const PADDLE_PRISM = geometryLocalBox(goaliePaddleGeo);
+const SHAFT_TOP_R = (stickShaftGeo as THREE.CylinderGeometry).parameters.radiusTop;
+const SHAFT_BOT_R = (stickShaftGeo as THREE.CylinderGeometry).parameters.radiusBottom;
+const SHAFT_HALF_H = (stickShaftGeo as THREE.CylinderGeometry).parameters.height / 2;
+
+type GoaliePartJoints = {
+  body: THREE.Object3D | null;
+  torso: THREE.Object3D | null;
+  shoulders: THREE.Object3D | null;
+  head: THREE.Object3D | null;
+  lArm: THREE.Object3D | null;
+  rArm: THREE.Object3D | null;
+  lFore: THREE.Object3D | null;
+  rFore: THREE.Object3D | null;
+  blocker: THREE.Object3D | null;
+  catcher: THREE.Object3D | null;
+  lShin: THREE.Object3D | null;
+  rShin: THREE.Object3D | null;
+  blade: THREE.Object3D | null;
+  shaft: THREE.Object3D | null;
+};
+
+function findMesh(root: THREE.Object3D | null, geo: THREE.BufferGeometry): THREE.Mesh | null {
+  if (!root) return null;
+  let found: THREE.Mesh | null = null;
+  root.traverse((obj) => {
+    if (found) return;
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry === geo) found = mesh;
+  });
+  return found;
+}
+
+function pushMeshes(
+  out: GoaliePartShape[],
+  root: THREE.Object3D | null,
+  geo: THREE.BufferGeometry,
+  box: LocalBox,
+): void {
+  if (!root) return;
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry === geo) pushPartBox(out, mesh, box);
+  });
+}
+
+function copyWorldMatrix(obj: THREE.Object3D): number[] {
+  const e = obj.matrixWorld.elements;
+  return [
+    e[0] ?? 0,
+    e[1] ?? 0,
+    e[2] ?? 0,
+    e[3] ?? 0,
+    e[4] ?? 0,
+    e[5] ?? 0,
+    e[6] ?? 0,
+    e[7] ?? 0,
+    e[8] ?? 0,
+    e[9] ?? 0,
+    e[10] ?? 0,
+    e[11] ?? 0,
+    e[12] ?? 0,
+    e[13] ?? 0,
+    e[14] ?? 0,
+    e[15] ?? 0,
+  ];
+}
+
+function pushPartBox(out: GoaliePartShape[], obj: THREE.Object3D | null, box: LocalBox): void {
+  if (!obj) return;
+  out.push({
+    kind: "box",
+    m: copyWorldMatrix(obj),
+    cx: box.cx,
+    cy: box.cy,
+    cz: box.cz,
+    hx: box.hx,
+    hy: box.hy,
+    hz: box.hz,
+  });
+}
+
+/**
+ * Oriented boxes on the posed parts, plus the stick-shaft cylinder and the pants.
+ * Call after the live stamp and after glove and blocker placement.
+ * The facemask is not sampled. The helmet box is the head.
+ */
+function sampleGoaliePartShapes(s: Skater, joints: GoaliePartJoints): void {
+  const anchor = joints.body ?? joints.torso ?? joints.shoulders;
+  if (anchor) anchor.updateWorldMatrix(true, true);
+  const shapes: GoaliePartShape[] = [];
+  pushPartBox(shapes, findMesh(joints.torso, torsoGeo), TORSO_PRISM);
+  pushPartBox(shapes, findMesh(joints.body, pantsGeo), PANTS_PRISM);
+  pushMeshes(shapes, joints.body, goalieBootGeo, BOOT_PRISM);
+  pushPartBox(shapes, findMesh(joints.shaft, goaliePaddleGeo), PADDLE_PRISM);
+  pushPartBox(shapes, joints.shoulders?.getObjectByName("yoke") ?? null, YOKE_PRISM);
+  pushPartBox(shapes, findMesh(joints.head, helmetGeo), HELMET_PRISM);
+  pushPartBox(shapes, joints.lArm, ARM_PRISM);
+  pushPartBox(shapes, joints.rArm, ARM_PRISM);
+  pushPartBox(shapes, joints.lFore, FORE_PRISM);
+  pushPartBox(shapes, joints.rFore, FORE_PRISM);
+  pushPartBox(shapes, joints.blocker, BLOCKER_PRISM);
+  pushPartBox(shapes, findMesh(joints.catcher, goalieCatcherGeo), CATCHER_PRISM);
+  pushPartBox(shapes, joints.lShin, SHIN_PAD_L);
+  pushPartBox(shapes, joints.rShin, SHIN_PAD_R);
+  pushPartBox(shapes, findMesh(joints.blade, goalieIceGeo), ICE_PRISM);
+  const shaftMesh = findMesh(joints.shaft, stickShaftGeo);
+  if (shaftMesh) {
+    shapes.push({
+      kind: "cylinder",
+      m: copyWorldMatrix(shaftMesh),
+      cy: 0,
+      hy: SHAFT_HALF_H,
+      r0: SHAFT_BOT_R,
+      r1: SHAFT_TOP_R,
+    });
+  }
+  s.goaliePartShapes = shapes.length > 0 ? shapes : undefined;
+}
+
 /** Pants center in the body group. Skaters and goalies both hang the pelvis here. */
 function playerShadowCom(body: THREE.Object3D, out: THREE.Vector3) {
   out.set(0, SKATER_HIP_Y, 0);
@@ -3904,7 +4902,13 @@ function playerShadowCom(body: THREE.Object3D, out: THREE.Vector3) {
  * Child meshes already sit in XZ at y=0.02 and y=0.03, so this group stays level.
  * `scaleX` / `scaleZ` are the world scale. The matrix write cancels parent scale.
  */
-function plantFlatRinkMark(mark: THREE.Object3D, worldX: number, worldZ: number, scaleX: number, scaleZ: number) {
+function plantFlatRinkMark(
+  mark: THREE.Object3D,
+  worldX: number,
+  worldZ: number,
+  scaleX: number,
+  scaleZ: number,
+) {
   const parent = mark.parent;
   if (!parent) return;
   parent.updateWorldMatrix(true, false);
@@ -4054,7 +5058,22 @@ function mixGetUp(a: GetUpFrame, b: GetUpFrame, t: number): GetUpFrame {
   return o;
 }
 
-function poseGoalieGetUp(s: Skater, root: THREE.Group, body: THREE.Group | null, lLeg: THREE.Group | null, rLeg: THREE.Group | null, lShin: THREE.Group | null, rShin: THREE.Group | null, lArm: THREE.Group | null, rArm: THREE.Group | null, lFore: THREE.Group | null, rFore: THREE.Group | null, stick: THREE.Group | null, lBoot: THREE.Group | null, rBoot: THREE.Group | null) {
+function poseGoalieGetUp(
+  s: Skater,
+  root: THREE.Group,
+  body: THREE.Group | null,
+  lLeg: THREE.Group | null,
+  rLeg: THREE.Group | null,
+  lShin: THREE.Group | null,
+  rShin: THREE.Group | null,
+  lArm: THREE.Group | null,
+  rArm: THREE.Group | null,
+  lFore: THREE.Group | null,
+  rFore: THREE.Group | null,
+  stick: THREE.Group | null,
+  lBoot: THREE.Group | null,
+  rBoot: THREE.Group | null,
+) {
   const p = Math.min(1, Math.max(0, (1.68 - s.struck) / 1.52));
   const smooth = p < 0.42 ? p / 0.42 : (p - 0.42) / 0.58;
   const u = smooth * smooth * (3 - 2 * smooth);
@@ -4115,7 +5134,17 @@ function poseGoalieGetUp(s: Skater, root: THREE.Group, body: THREE.Group | null,
   }
 }
 
-function SkateSole({ mats, position, goalie = false, bladeName }: { mats: Pick<KitMats, "blade" | "skates" | "mask">; position: [number, number, number]; goalie?: boolean; bladeName?: string }) {
+function SkateSole({
+  mats,
+  position,
+  goalie = false,
+  bladeName,
+}: {
+  mats: Pick<KitMats, "blade" | "skates" | "mask">;
+  position: [number, number, number];
+  goalie?: boolean;
+  bladeName?: string;
+}) {
   const roller = useGame((s) => s.clockMode) === "roller";
   if (!roller) {
     return <mesh name={bladeName} geometry={bladeGeo} material={mats.blade} position={position} />;
@@ -4123,7 +5152,11 @@ function SkateSole({ mats, position, goalie = false, bladeName }: { mats: Pick<K
   const zs = goalie ? GOALIE_WHEEL_Z : SKATE_WHEEL_Z;
   return (
     <group position={position}>
-      <mesh geometry={goalie ? goalieFrameGeo : skateFrameGeo} material={mats.skates} position={[0, 0.016, 0]} />
+      <mesh
+        geometry={goalie ? goalieFrameGeo : skateFrameGeo}
+        material={mats.skates}
+        position={[0, 0.016, 0]}
+      />
       {zs.map((z) => (
         <group key={z} position={[0, 0, z]} rotation={[0, 0, Math.PI / 2]}>
           <mesh geometry={wheelTireGeo} material={mats.mask} />
@@ -4134,17 +5167,32 @@ function SkateSole({ mats, position, goalie = false, bladeName }: { mats: Pick<K
   );
 }
 
-function brawlPoseFor(id: number): { kind: 0 | 1; swing: number; celeb: boolean; ko: boolean } | null {
+function brawlPoseFor(
+  id: number,
+): { kind: 0 | 1; swing: number; celeb: boolean; ko: boolean } | null {
   const b = world.lineBrawl;
   if (!b) return null;
   for (const p of b.pairs) {
-    if (p.home === id) return { kind: p.homeKind, swing: p.homeSwing, celeb: p.celeb > 0, ko: false };
+    if (p.home === id)
+      return { kind: p.homeKind, swing: p.homeSwing, celeb: p.celeb > 0, ko: false };
     if (p.away === id) return { kind: p.awayKind, swing: p.awaySwing, celeb: false, ko: p.ko };
   }
   return null;
 }
 
-function poseBrawl(kind: 0 | 1, swing: number, body: THREE.Group, lArm: THREE.Group, rArm: THREE.Group, lFore: THREE.Group, rFore: THREE.Group, stick: THREE.Group | null, root: THREE.Group, layout: { len: number }, goalie: boolean) {
+function poseBrawl(
+  kind: 0 | 1,
+  swing: number,
+  body: THREE.Group,
+  lArm: THREE.Group,
+  rArm: THREE.Group,
+  lFore: THREE.Group,
+  rFore: THREE.Group,
+  stick: THREE.Group | null,
+  root: THREE.Group,
+  layout: { len: number },
+  goalie: boolean,
+) {
   const jab = Math.sin(Math.min(1, Math.max(0, swing)) * Math.PI);
   lArm.position.set(-0.26, 1.46, 0.06);
   rArm.position.set(0.24, 1.46, 0.06);
@@ -4167,14 +5215,30 @@ function Catcher({ mats, seated = false }: { mats: KitMats; seated?: boolean }) 
   const glovePos = seated ? ([-0.01, -0.28, 0.05] as const) : ([-0.01, -0.28, 0.07] as const);
   const gloveRot = seated ? ([0.4, -0.08, -0.06] as const) : ([0.5, -0.1, -0.08] as const);
   const pivot = seated ? CATCHER_PIVOT_SEAT : CATCHER_PIVOT_LIVE;
-  const gloveLocal: [number, number, number] = [glovePos[0] - pivot[0], glovePos[1] - pivot[1], glovePos[2] - pivot[2]];
+  const gloveLocal: [number, number, number] = [
+    glovePos[0] - pivot[0],
+    glovePos[1] - pivot[1],
+    glovePos[2] - pivot[2],
+  ];
   const palmLocal: [number, number, number] = [0.02 - pivot[0], -0.32 - pivot[1], 0.02 - pivot[2]];
   return (
     <>
       <group position={gloveLocal} rotation={gloveRot}>
         <mesh geometry={goalieCatcherGeo} material={mats.gloves} castShadow />
-        <mesh geometry={goalieCatcherNetGeo} material={mats.catcherMesh} position={[GOALIE_NET_CX, GOALIE_HALF_Y, GOALIE_NET_CZ]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={1} />
-        <mesh geometry={goalieCatcherNetGeo} material={mats.catcherMesh} position={[GOALIE_NET_CX, -GOALIE_HALF_Y, GOALIE_NET_CZ]} rotation={[Math.PI / 2, 0, 0]} renderOrder={1} />
+        <mesh
+          geometry={goalieCatcherNetGeo}
+          material={mats.catcherMesh}
+          position={[GOALIE_NET_CX, GOALIE_HALF_Y, GOALIE_NET_CZ]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          renderOrder={1}
+        />
+        <mesh
+          geometry={goalieCatcherNetGeo}
+          material={mats.catcherMesh}
+          position={[GOALIE_NET_CX, -GOALIE_HALF_Y, GOALIE_NET_CZ]}
+          rotation={[Math.PI / 2, 0, 0]}
+          renderOrder={1}
+        />
       </group>
       {/* Palm axis in the forearm. Pose aims this point. */}
       <group position={palmLocal} rotation={[0.1, 0.16, 0.22]} />
@@ -4270,11 +5334,25 @@ function previewSkater(p: PreviewParts): p is PreviewParts & {
   return !!(p.lLeg && p.rLeg && p.lArm && p.rArm && p.lFore && p.rFore && p.stick && p.blade);
 }
 
-function relaxPreview(p: PreviewParts & { lLeg: THREE.Group; rLeg: THREE.Group; lArm: THREE.Group; rArm: THREE.Group; stick: THREE.Group; blade: THREE.Group }): void {
+function relaxPreview(
+  p: PreviewParts & {
+    lLeg: THREE.Group;
+    rLeg: THREE.Group;
+    lArm: THREE.Group;
+    rArm: THREE.Group;
+    stick: THREE.Group;
+    blade: THREE.Group;
+  },
+): void {
   p.body.position.set(0, torsoPlacedY(p.body, 0), 0);
   p.body.rotation.set(0, 0, 0);
   restHead(p.head);
-  const hangLeg = (leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number) => {
+  const hangLeg = (
+    leg: THREE.Group,
+    shin: THREE.Group | null,
+    boot: THREE.Group | null,
+    x: number,
+  ) => {
     leg.position.set(x, SKATER_HIP_Y, 0);
     leg.rotation.set(0, 0, 0);
     if (shin) shin.rotation.set(0.15, 0, 0);
@@ -4296,7 +5374,19 @@ function restHead(head: THREE.Group | null): void {
   head.rotation.set(0, 0, 0);
 }
 
-function previewWristPlant(p: PreviewParts & { stick: THREE.Group; blade: THREE.Group; lLeg: THREE.Group; rLeg: THREE.Group; lArm: THREE.Group; rArm: THREE.Group; lFore: THREE.Group; rFore: THREE.Group }, a: Record<string, boolean | number>): void {
+function previewWristPlant(
+  p: PreviewParts & {
+    stick: THREE.Group;
+    blade: THREE.Group;
+    lLeg: THREE.Group;
+    rLeg: THREE.Group;
+    lArm: THREE.Group;
+    rArm: THREE.Group;
+    lFore: THREE.Group;
+    rFore: THREE.Group;
+  },
+  a: Record<string, boolean | number>,
+): void {
   const key = WRIST_PLANT;
   const knee = viewerNum(a, "knee", Math.PI / 2);
   const hip = viewerNum(a, "hip", key.hip);
@@ -4310,8 +5400,34 @@ function previewWristPlant(p: PreviewParts & { stick: THREE.Group; blade: THREE.
   body.rotation.x = hip;
   body.rotation.y = 0;
   body.rotation.z = 0;
-  poseWristLeg(p.lLeg, p.lShin, p.lBoot, -SKATER_HIP_X, knee, hip, drop, flat, null, 0, lift, p.torsoPivot);
-  poseWristLeg(p.rLeg, p.rShin, p.rBoot, SKATER_HIP_X, knee, hip, drop, flat, null, 0, 0, p.torsoPivot);
+  poseWristLeg(
+    p.lLeg,
+    p.lShin,
+    p.lBoot,
+    -SKATER_HIP_X,
+    knee,
+    hip,
+    drop,
+    flat,
+    null,
+    0,
+    lift,
+    p.torsoPivot,
+  );
+  poseWristLeg(
+    p.rLeg,
+    p.rShin,
+    p.rBoot,
+    SKATER_HIP_X,
+    knee,
+    hip,
+    drop,
+    flat,
+    null,
+    0,
+    0,
+    p.torsoPivot,
+  );
   if (flat && p.lBoot && p.rBoot) {
     body.updateWorldMatrix(true, true);
     let low = Infinity;
@@ -4335,8 +5451,40 @@ function previewWristPlant(p: PreviewParts & { stick: THREE.Group; blade: THREE.
   _handBot.set(0, p.layout.len * key.botGrip, 0);
   p.stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, p.rArm, p.rFore, 0.24, 1.46, 0.06, _handTop.x, _handTop.y, _handTop.z, 1, true, p.stick, flat ? _wristTopPole : null, flat, flat ? WRIST_TOP_BEND : 1);
-  gripSkaterHand(body, p.lArm, p.lFore, -0.26, 1.46, 0.06, _handBot.x, _handBot.y, _handBot.z, -1, true, null, null, flat, 1);
+  gripSkaterHand(
+    body,
+    p.rArm,
+    p.rFore,
+    0.24,
+    1.46,
+    0.06,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    p.stick,
+    flat ? _wristTopPole : null,
+    flat,
+    flat ? WRIST_TOP_BEND : 1,
+  );
+  gripSkaterHand(
+    body,
+    p.lArm,
+    p.lFore,
+    -0.26,
+    1.46,
+    0.06,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+    null,
+    null,
+    flat,
+    1,
+  );
   restHead(p.head);
   if (p.upperSleeve) p.upperSleeve.rotation.y = flat ? Math.PI / 2 : 0;
   if (p.foreSleeve) {
@@ -4348,7 +5496,19 @@ function previewWristPlant(p: PreviewParts & { stick: THREE.Group; blade: THREE.
   }
 }
 
-function previewSlapWind(p: PreviewParts & { stick: THREE.Group; blade: THREE.Group; lLeg: THREE.Group; rLeg: THREE.Group; lArm: THREE.Group; rArm: THREE.Group; lFore: THREE.Group; rFore: THREE.Group }, a: Record<string, boolean | number>): void {
+function previewSlapWind(
+  p: PreviewParts & {
+    stick: THREE.Group;
+    blade: THREE.Group;
+    lLeg: THREE.Group;
+    rLeg: THREE.Group;
+    lArm: THREE.Group;
+    rArm: THREE.Group;
+    lFore: THREE.Group;
+    rFore: THREE.Group;
+  },
+  a: Record<string, boolean | number>,
+): void {
   const slap = slapStick(1, 0);
   if (!slap) return;
   const knee = viewerNum(a, "knee", slap.key.kneeL);
@@ -4359,8 +5519,34 @@ function previewSlapWind(p: PreviewParts & { stick: THREE.Group; blade: THREE.Gr
   const { body } = p;
   body.position.set(0, torsoPlacedY(body, slap.key.drop), slap.key.bz);
   body.rotation.set(hip, slap.key.open, 0);
-  poseSlapLeg(p.lLeg, p.lShin, p.lBoot, -SKATER_HIP_X, knee, hip, -1, slap.key.zL, slap.key.toeL, abduct, wide, lift);
-  poseSlapLeg(p.rLeg, p.rShin, p.rBoot, SKATER_HIP_X, knee, hip, 1, slap.key.zR, slap.key.toeR, abduct, wide, 0);
+  poseSlapLeg(
+    p.lLeg,
+    p.lShin,
+    p.lBoot,
+    -SKATER_HIP_X,
+    knee,
+    hip,
+    -1,
+    slap.key.zL,
+    slap.key.toeL,
+    abduct,
+    wide,
+    lift,
+  );
+  poseSlapLeg(
+    p.rLeg,
+    p.rShin,
+    p.rBoot,
+    SKATER_HIP_X,
+    knee,
+    hip,
+    1,
+    slap.key.zR,
+    slap.key.toeR,
+    abduct,
+    wide,
+    0,
+  );
   if (p.lBoot && p.rBoot) {
     body.updateWorldMatrix(true, true);
     let low = Infinity;
@@ -4388,12 +5574,46 @@ function previewSlapWind(p: PreviewParts & { stick: THREE.Group; blade: THREE.Gr
   _handBot.set(0, p.layout.len * slap.bot, 0);
   p.stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, p.rArm, p.rFore, SLAP_SH_L.x, SLAP_SH_L.y, SLAP_SH_L.z, _handTop.x, _handTop.y, _handTop.z, 1, true, p.stick, _slapTopPole, true, 1);
-  gripSkaterHand(body, p.lArm, p.lFore, slap.shR.x, slap.shR.y, slap.shR.z, _handBot.x, _handBot.y, _handBot.z, -1, true, null, _slapBotPole, true, 1);
+  gripSkaterHand(
+    body,
+    p.rArm,
+    p.rFore,
+    SLAP_SH_L.x,
+    SLAP_SH_L.y,
+    SLAP_SH_L.z,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    true,
+    p.stick,
+    _slapTopPole,
+    true,
+    1,
+  );
+  gripSkaterHand(
+    body,
+    p.lArm,
+    p.lFore,
+    slap.shR.x,
+    slap.shR.y,
+    slap.shR.z,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    true,
+    null,
+    _slapBotPole,
+    true,
+    1,
+  );
   restHead(p.head);
 }
 
-function capturePose(objs: (THREE.Object3D | null)[]): { obj: THREE.Object3D; q: THREE.Quaternion; p: THREE.Vector3 }[] {
+function capturePose(
+  objs: (THREE.Object3D | null)[],
+): { obj: THREE.Object3D; q: THREE.Quaternion; p: THREE.Vector3 }[] {
   const snaps = [];
   for (const obj of objs) {
     if (!obj) continue;
@@ -4402,7 +5622,10 @@ function capturePose(objs: (THREE.Object3D | null)[]): { obj: THREE.Object3D; q:
   return snaps;
 }
 
-function blendPose(snaps: { obj: THREE.Object3D; q: THREE.Quaternion; p: THREE.Vector3 }[], progress: number): void {
+function blendPose(
+  snaps: { obj: THREE.Object3D; q: THREE.Quaternion; p: THREE.Vector3 }[],
+  progress: number,
+): void {
   const u = progress < 0 ? 0 : progress > 1 ? 1 : progress;
   for (const snap of snaps) {
     const toQ = snap.obj.quaternion.clone();
@@ -4412,21 +5635,77 @@ function blendPose(snaps: { obj: THREE.Object3D; q: THREE.Quaternion; p: THREE.V
   }
 }
 
-function previewPoke(p: PreviewParts & { stick: THREE.Group; blade: THREE.Group; lLeg: THREE.Group; rLeg: THREE.Group; lArm: THREE.Group; rArm: THREE.Group; lFore: THREE.Group; rFore: THREE.Group }, progress: number): void {
-  const before = capturePose([p.body, p.head, p.lArm, p.lFore, p.lHand, p.rArm, p.rFore, p.rHand, p.lLeg, p.lShin, p.lBoot, p.rLeg, p.rShin, p.rBoot, p.stick, p.shaft, p.blade]);
+function previewPoke(
+  p: PreviewParts & {
+    stick: THREE.Group;
+    blade: THREE.Group;
+    lLeg: THREE.Group;
+    rLeg: THREE.Group;
+    lArm: THREE.Group;
+    rArm: THREE.Group;
+    lFore: THREE.Group;
+    rFore: THREE.Group;
+  },
+  progress: number,
+): void {
+  const before = capturePose([
+    p.body,
+    p.head,
+    p.lArm,
+    p.lFore,
+    p.lHand,
+    p.rArm,
+    p.rFore,
+    p.rHand,
+    p.lLeg,
+    p.lShin,
+    p.lBoot,
+    p.rLeg,
+    p.rShin,
+    p.rBoot,
+    p.stick,
+    p.shaft,
+    p.blade,
+  ]);
   const { body } = p;
   const pitch = POKE_HIP;
   body.position.set(0, torsoPlacedY(body, pokeBodyDrop(pitch)), 0);
   body.rotation.set(pitch, 0, 0);
   const pivot = torsoPivotY(body);
   const drop = body.position.y - pivot;
-  const frontThigh = plantThigh(pitch, drop, POKE_FRONT_KNEE, -1.85, -1.35, POKE_FRONT_FOOT_Z, pivot);
+  const frontThigh = plantThigh(
+    pitch,
+    drop,
+    POKE_FRONT_KNEE,
+    -1.85,
+    -1.35,
+    POKE_FRONT_FOOT_Z,
+    pivot,
+  );
   const backThigh = plantThigh(pitch, drop, POKE_BACK_KNEE, -0.35, 0.55, POKE_BACK_FOOT_Z, pivot);
   posePokeLeg(p.lLeg, p.lShin, p.lBoot, -SKATER_HIP_X, frontThigh, POKE_FRONT_KNEE, pitch);
   posePokeLeg(p.rLeg, p.rShin, p.rBoot, SKATER_HIP_X, backThigh, POKE_BACK_KNEE, pitch);
   posePokeReachArms(body, p.lArm, p.lFore, p.rArm, p.rFore, p.stick, p.layout);
   if (p.head) p.head.position.set(0, 1.54, 0.02);
-  posePoke(body, p.head, p.lArm, p.lFore, p.lHand, p.rArm, p.rFore, p.rHand, p.lLeg, p.lShin, p.lBoot, p.rLeg, p.rShin, p.rBoot, p.stick, p.shaft, p.blade);
+  posePoke(
+    body,
+    p.head,
+    p.lArm,
+    p.lFore,
+    p.lHand,
+    p.rArm,
+    p.rFore,
+    p.rHand,
+    p.lLeg,
+    p.lShin,
+    p.lBoot,
+    p.rLeg,
+    p.rShin,
+    p.rBoot,
+    p.stick,
+    p.shaft,
+    p.blade,
+  );
   blendPose(before, progress);
 }
 
@@ -4451,7 +5730,16 @@ type ResidualLimbs = {
   root: THREE.Group | null;
 };
 
-function blendSkateLeg(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number, thigh: number, knee: number, bootX: number, w: number) {
+function blendSkateLeg(
+  leg: THREE.Group,
+  shin: THREE.Group | null,
+  boot: THREE.Group | null,
+  x: number,
+  thigh: number,
+  knee: number,
+  bootX: number,
+  w: number,
+) {
   leg.position.set(x, SKATER_HIP_Y, 0);
   leg.rotation.x += (thigh - leg.rotation.x) * w;
   leg.rotation.y = 0;
@@ -4468,7 +5756,13 @@ function blendSkateLeg(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.G
   }
 }
 
-function checkDeliverChannels(pitch: number, drop: number, yaw: number, roll: number, checkT: CheckTargets) {
+function checkDeliverChannels(
+  pitch: number,
+  drop: number,
+  yaw: number,
+  roll: number,
+  checkT: CheckTargets,
+) {
   const w = checkT.influence;
   return {
     pitch: pitch + (checkT.pitch - pitch) * w,
@@ -4510,12 +5804,49 @@ function gripShaft(
   _handBot.set(0, layout.len * botAlong, 0);
   stick.localToWorld(_handBot);
   bodyToLocal(body, _handBot);
-  gripSkaterHand(body, rArm, rFore, rX, rY, rZ, _handTop.x, _handTop.y, _handTop.z, 1, handsOn, stick, topPole, free, topBend);
-  gripSkaterHand(body, lArm, lFore, lX, lY, lZ, _handBot.x, _handBot.y, _handBot.z, -1, handsOn, null, botPole, free, botBend);
+  gripSkaterHand(
+    body,
+    rArm,
+    rFore,
+    rX,
+    rY,
+    rZ,
+    _handTop.x,
+    _handTop.y,
+    _handTop.z,
+    1,
+    handsOn,
+    stick,
+    topPole,
+    free,
+    topBend,
+  );
+  gripSkaterHand(
+    body,
+    lArm,
+    lFore,
+    lX,
+    lY,
+    lZ,
+    _handBot.x,
+    _handBot.y,
+    _handBot.z,
+    -1,
+    handsOn,
+    null,
+    botPole,
+    free,
+    botBend,
+  );
 }
 
 /** Default skate. Thighs are sin(stride); the ready grip's shoulders use the same sine. */
-function poseDefaultSkate(m: ResidualLimbs, stride: number, carryExtra: boolean, part: "legs" | "arms" | "all" = "all") {
+function poseDefaultSkate(
+  m: ResidualLimbs,
+  stride: number,
+  carryExtra: boolean,
+  part: "legs" | "arms" | "all" = "all",
+) {
   const a = Math.sin(stride) * DEFAULT_SKATE_AMP;
   const b = Math.sin(stride + Math.PI) * DEFAULT_SKATE_AMP;
   if (part !== "arms") {
@@ -4553,12 +5884,39 @@ function poseDefaultSkate(m: ResidualLimbs, stride: number, carryExtra: boolean,
   if (m.stick && m.blade && m.lArm && m.rArm && m.lFore && m.rFore) {
     applyStickAim(m.stick, readyStickAim());
     m.blade.rotation.set(0, 0, 0);
-    gripShaft(m.body, m.stick, m.lArm, m.lFore, m.rArm, m.rFore, m.layout, SKATER_GRIP_TOP, SKATER_GRIP_BOT, 0.24, 1.46, 0.06 + arm, -0.26, 1.46, 0.06 - arm, true, null, null, false, 1, 1);
+    gripShaft(
+      m.body,
+      m.stick,
+      m.lArm,
+      m.lFore,
+      m.rArm,
+      m.rFore,
+      m.layout,
+      SKATER_GRIP_TOP,
+      SKATER_GRIP_BOT,
+      0.24,
+      1.46,
+      0.06 + arm,
+      -0.26,
+      1.46,
+      0.06 - arm,
+      true,
+      null,
+      null,
+      false,
+      1,
+      1,
+    );
   }
 }
 
 /** Carry skate. `carry` blends the stride-knee pose in. 1 is the live carry block. */
-function poseCarrySkate(m: ResidualLimbs, stride: number, carry: number, part: "legs" | "all" = "all") {
+function poseCarrySkate(
+  m: ResidualLimbs,
+  stride: number,
+  carry: number,
+  part: "legs" | "all" = "all",
+) {
   const u = carry < 0 ? 0 : carry > 1 ? 1 : carry;
   const sinL = Math.sin(stride);
   const a = Math.sin(stride) * DEFAULT_SKATE_AMP;
@@ -4591,7 +5949,29 @@ function poseCarrySkate(m: ResidualLimbs, stride: number, carry: number, part: "
   if (m.stick && m.blade && m.lArm && m.rArm && m.lFore && m.rFore) {
     applyStickAim(m.stick, carryOwnStickAim());
     m.blade.rotation.set(0, 0, 0);
-    gripShaft(m.body, m.stick, m.lArm, m.lFore, m.rArm, m.rFore, m.layout, SKATER_GRIP_TOP, SKATER_GRIP_BOT, 0.24, 1.46, 0.06 + arm, -0.26, 1.46, 0.06 - arm, true, null, null, false, 1, 1);
+    gripShaft(
+      m.body,
+      m.stick,
+      m.lArm,
+      m.lFore,
+      m.rArm,
+      m.rFore,
+      m.layout,
+      SKATER_GRIP_TOP,
+      SKATER_GRIP_BOT,
+      0.24,
+      1.46,
+      0.06 + arm,
+      -0.26,
+      1.46,
+      0.06 - arm,
+      true,
+      null,
+      null,
+      false,
+      1,
+      1,
+    );
   }
 }
 
@@ -4686,7 +6066,13 @@ function poseCheckArms(m: ResidualLimbs, checkT: CheckTargets, side: 1 | -1) {
 }
 
 /** Check delivery. `side` is -1 or 1. Influence blends the full drive onto the current limbs. */
-function poseCheckDeliver(m: ResidualLimbs, checkT: CheckTargets, side: 1 | -1, base: { pitch: number; drop: number; yaw: number; roll: number } | null, arms = true) {
+function poseCheckDeliver(
+  m: ResidualLimbs,
+  checkT: CheckTargets,
+  side: 1 | -1,
+  base: { pitch: number; drop: number; yaw: number; roll: number } | null,
+  arms = true,
+) {
   const frontLeft = side < 0;
   if (base) {
     const ch = checkDeliverChannels(base.pitch, base.drop, base.yaw, base.roll, checkT);
@@ -4699,8 +6085,26 @@ function poseCheckDeliver(m: ResidualLimbs, checkT: CheckTargets, side: 1 | -1, 
   }
   if (m.lLeg && m.rLeg) {
     const w = checkT.influence;
-    blendSkateLeg(m.lLeg, m.lShin, m.lBoot, -SKATER_HIP_X, frontLeft ? checkT.thighF : checkT.thighB, frontLeft ? checkT.kneeF : checkT.kneeB, frontLeft ? checkT.bootF : checkT.bootB, w);
-    blendSkateLeg(m.rLeg, m.rShin, m.rBoot, SKATER_HIP_X, frontLeft ? checkT.thighB : checkT.thighF, frontLeft ? checkT.kneeB : checkT.kneeF, frontLeft ? checkT.bootB : checkT.bootF, w);
+    blendSkateLeg(
+      m.lLeg,
+      m.lShin,
+      m.lBoot,
+      -SKATER_HIP_X,
+      frontLeft ? checkT.thighF : checkT.thighB,
+      frontLeft ? checkT.kneeF : checkT.kneeB,
+      frontLeft ? checkT.bootF : checkT.bootB,
+      w,
+    );
+    blendSkateLeg(
+      m.rLeg,
+      m.rShin,
+      m.rBoot,
+      SKATER_HIP_X,
+      frontLeft ? checkT.thighB : checkT.thighF,
+      frontLeft ? checkT.kneeB : checkT.kneeF,
+      frontLeft ? checkT.bootB : checkT.bootF,
+      w,
+    );
   }
   if (arms) poseCheckArms(m, checkT, side);
 }
@@ -4719,14 +6123,22 @@ function poseCheckReceive(m: ResidualLimbs, absorbK: number) {
 
 function wristSequenceKey(progress: number, backhand: boolean): WristKey {
   const u = progress < 0 ? 0 : progress > 1 ? 1 : progress;
-  const keys = backhand ? [BH_LOAD, BH_PLANT, BH_RELEASE, BH_FOLLOW] : [WRIST_LOAD, WRIST_PLANT, WRIST_RELEASE, WRIST_FOLLOW];
+  const keys = backhand
+    ? [BH_LOAD, BH_PLANT, BH_RELEASE, BH_FOLLOW]
+    : [WRIST_LOAD, WRIST_PLANT, WRIST_RELEASE, WRIST_FOLLOW];
   const span = (keys.length - 1) * u;
   const i = Math.min(keys.length - 2, Math.floor(span));
   return lerpWrist(keys[i]!, keys[i + 1]!, span - i);
 }
 
 /** Wrist load, plant, release, and follow. Live passes the key it already built. */
-function poseWristSequence(m: ResidualLimbs, key: WristKey, hipYaw: number, plantIce: boolean, part: "body" | "arms" | "all") {
+function poseWristSequence(
+  m: ResidualLimbs,
+  key: WristKey,
+  hipYaw: number,
+  plantIce: boolean,
+  part: "body" | "arms" | "all",
+) {
   if (part !== "arms") {
     m.body.position.x = key.weight;
     m.body.position.y = torsoPlacedY(m.body, key.drop);
@@ -4736,9 +6148,37 @@ function poseWristSequence(m: ResidualLimbs, key: WristKey, hipYaw: number, plan
     m.body.rotation.z = 0;
   }
   if (part === "all" && m.lLeg && m.rLeg) {
-    const followFeet = key.flat && (Math.abs(key.bz) > 1e-3 || Math.abs(key.toeL) > 1e-3 || Math.abs(key.toeR) > 1e-3);
-    poseWristLeg(m.lLeg, m.lShin, m.lBoot, -SKATER_HIP_X, key.kneeL, key.hip, key.drop, key.flat, followFeet ? key.zL : null, followFeet ? key.toeL : 0, key.lift, m.torsoPivot);
-    poseWristLeg(m.rLeg, m.rShin, m.rBoot, SKATER_HIP_X, key.kneeR, key.hip, key.drop, key.flat, followFeet ? key.zR : null, followFeet ? key.toeR : 0, 0, m.torsoPivot);
+    const followFeet =
+      key.flat &&
+      (Math.abs(key.bz) > 1e-3 || Math.abs(key.toeL) > 1e-3 || Math.abs(key.toeR) > 1e-3);
+    poseWristLeg(
+      m.lLeg,
+      m.lShin,
+      m.lBoot,
+      -SKATER_HIP_X,
+      key.kneeL,
+      key.hip,
+      key.drop,
+      key.flat,
+      followFeet ? key.zL : null,
+      followFeet ? key.toeL : 0,
+      key.lift,
+      m.torsoPivot,
+    );
+    poseWristLeg(
+      m.rLeg,
+      m.rShin,
+      m.rBoot,
+      SKATER_HIP_X,
+      key.kneeR,
+      key.hip,
+      key.drop,
+      key.flat,
+      followFeet ? key.zR : null,
+      followFeet ? key.toeR : 0,
+      0,
+      m.torsoPivot,
+    );
   }
   if (part === "body" || !m.stick || !m.blade || !m.lArm || !m.rArm || !m.lFore || !m.rFore) return;
   applyStickAim(m.stick, key.flat ? mountWristAim(m.body, wristStickAim(key)) : wristStickAim(key));
@@ -4779,14 +6219,50 @@ function slapSequenceSample(progress: number) {
 }
 
 /** Slap load then follow. Live passes the slapStick sample it already built. */
-function poseSlapSequence(m: ResidualLimbs, slap: { key: WristKey; lock: boolean; bot: number; shR: { x: number; y: number; z: number }; wide: boolean }, part: "body" | "arms" | "all") {
+function poseSlapSequence(
+  m: ResidualLimbs,
+  slap: {
+    key: WristKey;
+    lock: boolean;
+    bot: number;
+    shR: { x: number; y: number; z: number };
+    wide: boolean;
+  },
+  part: "body" | "arms" | "all",
+) {
   if (part !== "arms") {
     m.body.position.set(0, torsoPlacedY(m.body, slap.key.drop), slap.key.bz);
     m.body.rotation.set(slap.key.hip, slap.key.open, 0);
   }
   if (part === "all" && m.lLeg && m.rLeg) {
-    poseSlapLeg(m.lLeg, m.lShin, m.lBoot, -SKATER_HIP_X, slap.key.kneeL, slap.key.hip, -1, slap.key.zL, slap.key.toeL, slap.key.abduct, slap.wide, slap.key.lift);
-    poseSlapLeg(m.rLeg, m.rShin, m.rBoot, SKATER_HIP_X, slap.key.kneeR, slap.key.hip, 1, slap.key.zR, slap.key.toeR, slap.key.abduct, slap.wide, 0);
+    poseSlapLeg(
+      m.lLeg,
+      m.lShin,
+      m.lBoot,
+      -SKATER_HIP_X,
+      slap.key.kneeL,
+      slap.key.hip,
+      -1,
+      slap.key.zL,
+      slap.key.toeL,
+      slap.key.abduct,
+      slap.wide,
+      slap.key.lift,
+    );
+    poseSlapLeg(
+      m.rLeg,
+      m.rShin,
+      m.rBoot,
+      SKATER_HIP_X,
+      slap.key.kneeR,
+      slap.key.hip,
+      1,
+      slap.key.zR,
+      slap.key.toeR,
+      slap.key.abduct,
+      slap.wide,
+      0,
+    );
   }
   if (part === "body" || !m.stick || !m.blade || !m.lArm || !m.rArm || !m.lFore || !m.rFore) return;
   applyStickAim(m.stick, wristStickAim(slap.key));
@@ -4847,15 +6323,69 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
   if (id === "poseSkaterReady" && previewSkater(p)) {
     // The live frame already wrote ready. Start from a hang so weight can blend into it.
     relaxPreview(p);
-    poseSkaterReady(p.body, p.head, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.blade, p.layout, viewerNum(a, "weight", 1));
+    poseSkaterReady(
+      p.body,
+      p.head,
+      p.lLeg,
+      p.rLeg,
+      p.lShin,
+      p.rShin,
+      p.lBoot,
+      p.rBoot,
+      p.lArm,
+      p.rArm,
+      p.lFore,
+      p.rFore,
+      p.stick,
+      p.blade,
+      p.layout,
+      viewerNum(a, "weight", 1),
+    );
     return;
   }
   if (id === "poseNeutralCarry" && previewSkater(p)) {
-    poseNeutralCarry(p.body, p.head, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.blade, p.layout, viewerNum(a, "weight", 1), viewerNum(a, "shX", 0), viewerNum(a, "armZ", 0));
+    poseNeutralCarry(
+      p.body,
+      p.head,
+      p.lLeg,
+      p.rLeg,
+      p.lShin,
+      p.rShin,
+      p.lBoot,
+      p.rBoot,
+      p.lArm,
+      p.rArm,
+      p.lFore,
+      p.rFore,
+      p.stick,
+      p.blade,
+      p.layout,
+      viewerNum(a, "weight", 1),
+      viewerNum(a, "shX", 0),
+      viewerNum(a, "armZ", 0),
+    );
     return;
   }
   if (id === "poseBurstCarry" && previewSkater(p)) {
-    poseBurstCarry(p.body, p.head, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.blade, p.layout, viewerNum(a, "weight", 1), viewerNum(a, "stride", 0));
+    poseBurstCarry(
+      p.body,
+      p.head,
+      p.lLeg,
+      p.rLeg,
+      p.lShin,
+      p.rShin,
+      p.lBoot,
+      p.rBoot,
+      p.lArm,
+      p.rArm,
+      p.lFore,
+      p.rFore,
+      p.stick,
+      p.blade,
+      p.layout,
+      viewerNum(a, "weight", 1),
+      viewerNum(a, "stride", 0),
+    );
     return;
   }
   if (id === "posePoke" && previewSkater(p)) {
@@ -4874,14 +6404,49 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     const celebrate = p.s.celebrate;
     p.s.celebrate = viewerNum(a, "celebrate", 0);
     try {
-      poseCheer(p.s, p.root, p.body, p.head, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.blade, p.layout);
+      poseCheer(
+        p.s,
+        p.root,
+        p.body,
+        p.head,
+        p.lLeg,
+        p.rLeg,
+        p.lShin,
+        p.rShin,
+        p.lBoot,
+        p.rBoot,
+        p.lArm,
+        p.rArm,
+        p.lFore,
+        p.rFore,
+        p.stick,
+        p.blade,
+        p.layout,
+      );
     } finally {
       p.s.celebrate = celebrate;
     }
     return;
   }
   if (id === "posePuckDrop" && previewSkater(p)) {
-    posePuckDrop(p.body, p.head, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.blade, p.layout, viewerFlag(a, "keepStick", false));
+    posePuckDrop(
+      p.body,
+      p.head,
+      p.lLeg,
+      p.rLeg,
+      p.lShin,
+      p.rShin,
+      p.lBoot,
+      p.rBoot,
+      p.lArm,
+      p.rArm,
+      p.lFore,
+      p.rFore,
+      p.stick,
+      p.blade,
+      p.layout,
+      viewerFlag(a, "keepStick", false),
+    );
     return;
   }
   if (id === "poseFaceoffDraw" && previewSkater(p)) {
@@ -4890,7 +6455,25 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     world.faceX = 0;
     world.faceZ = 0;
     try {
-      poseFaceoffDraw(p.body, p.head, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.blade, p.layout, p.root, viewerNum(a, "sweep", 0));
+      poseFaceoffDraw(
+        p.body,
+        p.head,
+        p.lLeg,
+        p.rLeg,
+        p.lShin,
+        p.rShin,
+        p.lBoot,
+        p.rBoot,
+        p.lArm,
+        p.rArm,
+        p.lFore,
+        p.rFore,
+        p.stick,
+        p.blade,
+        p.layout,
+        p.root,
+        viewerNum(a, "sweep", 0),
+      );
     } finally {
       world.faceX = faceX;
       world.faceZ = faceZ;
@@ -4902,7 +6485,19 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     p.body.rotation.set(0, 0, 0);
     p.body.position.y = torsoPlacedY(p.body, 0);
     const kind = viewerNum(a, "kind", 0) >= 0.5 ? 1 : 0;
-    poseBrawl(kind, viewerNum(a, "swing", 0.5), p.body, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.root, p.layout, false);
+    poseBrawl(
+      kind,
+      viewerNum(a, "swing", 0.5),
+      p.body,
+      p.lArm,
+      p.rArm,
+      p.lFore,
+      p.rFore,
+      p.stick,
+      p.root,
+      p.layout,
+      false,
+    );
     p.lLeg.position.set(-0.18, 0.82, 0.04);
     p.rLeg.position.set(0.18, 0.82, 0.04);
     p.lLeg.rotation.set(0.32, 0, -0.04);
@@ -4944,7 +6539,11 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
       const knee = 0.24 + (RECV_KNEE - 0.24) * absorb;
       const planted = checkPlant(RECV_PITCH * absorb, knee, RECV_DORSI, 0, 0, m.torsoPivot);
       const pitch = RECV_PITCH * absorb;
-      m.body.position.set(0, torsoPlacedY(m.body, planted.drop * absorb), -Math.sin(pitch) * (SKATER_HIP_Y - m.torsoPivot) * absorb);
+      m.body.position.set(
+        0,
+        torsoPlacedY(m.body, planted.drop * absorb),
+        -Math.sin(pitch) * (SKATER_HIP_Y - m.torsoPivot) * absorb,
+      );
       m.body.rotation.set(pitch, 0, 0);
       poseCheckReceive(m, absorb);
       return;
@@ -5006,7 +6605,18 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     p.s.coverPose = viewerNum(a, "cover", 1);
     try {
       poseGoaliePads(p.s, p.root, p.body, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot);
-      poseGoalieCover(p.s, p.root, p.body, p.lLeg, p.rLeg, p.lArm, p.rArm, p.lFore, p.rFore, p.stick);
+      poseGoalieCover(
+        p.s,
+        p.root,
+        p.body,
+        p.lLeg,
+        p.rLeg,
+        p.lArm,
+        p.rArm,
+        p.lFore,
+        p.rFore,
+        p.stick,
+      );
     } finally {
       p.s.coverPose = cover;
     }
@@ -5024,13 +6634,24 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
   }
   if (id === "poseGoalieZLimbs" && p.lLeg && p.rLeg && p.lShin && p.rShin) {
     const midTorso = (31.5 * Math.PI) / 180;
-    poseGoalieZLimbs(p.root, p.body, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, {
-      torso: viewerNum(a, "torso", midTorso),
-      thigh: viewerNum(a, "thigh", (58 * Math.PI) / 180),
-      shin: viewerNum(a, "shin", (54 * Math.PI) / 180),
-      abduct: viewerNum(a, "abduct", (30 * Math.PI) / 180),
-      shinOut: viewerNum(a, "shinOut", (16 * Math.PI) / 180),
-    }, viewerNum(a, "bank", 0));
+    poseGoalieZLimbs(
+      p.root,
+      p.body,
+      p.lLeg,
+      p.rLeg,
+      p.lShin,
+      p.rShin,
+      p.lBoot,
+      p.rBoot,
+      {
+        torso: viewerNum(a, "torso", midTorso),
+        thigh: viewerNum(a, "thigh", (58 * Math.PI) / 180),
+        shin: viewerNum(a, "shin", (54 * Math.PI) / 180),
+        abduct: viewerNum(a, "abduct", (30 * Math.PI) / 180),
+        shinOut: viewerNum(a, "shinOut", (16 * Math.PI) / 180),
+      },
+      viewerNum(a, "bank", 0),
+    );
     return;
   }
   if (id === "poseGoalieZArms" && p.lArm && p.rArm && p.lFore && p.rFore) {
@@ -5046,7 +6667,17 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     return;
   }
   if (id === "poseGoalieButterflyStanceLimbs" && p.lLeg && p.rLeg && p.lShin && p.rShin) {
-    poseGoalieButterflyStanceLimbs(p.root, p.body, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lBoot, p.rBoot, viewerNum(a, "bank", 0));
+    poseGoalieButterflyStanceLimbs(
+      p.root,
+      p.body,
+      p.lLeg,
+      p.rLeg,
+      p.lShin,
+      p.rShin,
+      p.lBoot,
+      p.rBoot,
+      viewerNum(a, "bank", 0),
+    );
     return;
   }
   if (id === "poseGoalieButterflyArms" && p.lArm && p.rArm && p.lFore && p.rFore) {
@@ -5056,7 +6687,18 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     return;
   }
   if (id === "poseGoaliePlay" && p.lArm && p.rArm && p.lFore && p.rFore && p.stick) {
-    poseGoaliePlay(p.lArm, p.lFore, p.rArm, p.rFore, p.stick, viewerNum(a, "puckX", 0), viewerNum(a, "puckZ", -1.2), viewerNum(a, "padFront", 0.42), _goaliePalmAxis, _goalieBoardAxis);
+    poseGoaliePlay(
+      p.lArm,
+      p.lFore,
+      p.rArm,
+      p.rFore,
+      p.stick,
+      viewerNum(a, "puckX", 0),
+      viewerNum(a, "puckZ", -1.2),
+      viewerNum(a, "padFront", 0.42),
+      _goaliePalmAxis,
+      _goalieBoardAxis,
+    );
     return;
   }
   if (id === "poseGoalieGetUp") {
@@ -5069,7 +6711,22 @@ export function applyFunctionPreview(id: string, p: PreviewParts): void {
     // p = (1.68 - struck) / 1.52, so struck is the value poseGoalieGetUp already reads.
     p.s.struck = 1.68 - progress * 1.52;
     try {
-      poseGoalieGetUp(p.s, p.root, p.body, p.lLeg, p.rLeg, p.lShin, p.rShin, p.lArm, p.rArm, p.lFore, p.rFore, p.stick, p.lBoot, p.rBoot);
+      poseGoalieGetUp(
+        p.s,
+        p.root,
+        p.body,
+        p.lLeg,
+        p.rLeg,
+        p.lShin,
+        p.rShin,
+        p.lArm,
+        p.rArm,
+        p.lFore,
+        p.rFore,
+        p.stick,
+        p.lBoot,
+        p.rBoot,
+      );
     } finally {
       p.s.struck = struck;
       p.s.tumble = tumble;
@@ -5184,7 +6841,9 @@ export function PlayerMesh({
     group.userData.torsoPivotY = torsoPivot;
     if (torso.current) torso.current.userData.torsoCentered = goalie ? 1 : 0;
     if (typeof prev === "number") {
-      group.position.add(new THREE.Vector3(0, torsoPivot - prev, 0).applyQuaternion(group.quaternion));
+      group.position.add(
+        new THREE.Vector3(0, torsoPivot - prev, 0).applyQuaternion(group.quaternion),
+      );
     } else group.position.set(0, torsoPivot, 0);
   }, [goalie, torsoPivot]);
 
@@ -5287,7 +6946,15 @@ export function PlayerMesh({
       g.position.set(s.x, t.y, s.z);
       g.rotation.set(t.rx, t.ry, t.rz);
     } else if (!goalieUp) {
-      g.position.set(s.x, diving ? 0.12 * diveU : s.struck > 0.2 ? Math.max(0, 0.04 - 0.04 * Math.min(1, s.struck)) : 0, s.z);
+      g.position.set(
+        s.x,
+        diving
+          ? 0.12 * diveU
+          : s.struck > 0.2
+            ? Math.max(0, 0.04 - 0.04 * Math.min(1, s.struck))
+            : 0,
+        s.z,
+      );
       const absorbTwist = !diving && s.tumble === 0 && s.struck > 0.2 && s.tumbleSpin !== 0;
       if (absorbTwist) {
         const twist = tumbleSpinParts(s.struck, s.tumbleSpin);
@@ -5322,7 +6989,11 @@ export function PlayerMesh({
       (goalieNamed === "goalieRage1" || goalieNamed === "goalieRage2");
     const rage =
       (!goalie && !!rageDraw(s.id)) ||
-      (goalie && s.smashKind > 0 && !tumbling && s.dive <= 0.04 && !checkedCyclePose(s.struck, s.tumble)) ||
+      (goalie &&
+        s.smashKind > 0 &&
+        !tumbling &&
+        s.dive <= 0.04 &&
+        !checkedCyclePose(s.struck, s.tumble)) ||
       goalieRageStill;
     let swingT = 0;
     let slapping = false;
@@ -5338,8 +7009,22 @@ export function PlayerMesh({
     }
     const slapRelease = follow > 0.02 && world.lastShotSlap && world.lastShooter === s.id;
     const slapLoad = follow <= 0.02 && wind > 0.5;
-    const wristBlocked = goalie || poke || diving || tumbling || cheer || !!rage || s.hit > 0 || s.struck > 0.2 || !!brawlPoseFor(s.id);
-    const forehandFollow = !goalie && !wristBlocked && follow > 0.02 && world.lastShooter === s.id && !world.lastShotBackhand;
+    const wristBlocked =
+      goalie ||
+      poke ||
+      diving ||
+      tumbling ||
+      cheer ||
+      !!rage ||
+      s.hit > 0 ||
+      s.struck > 0.2 ||
+      !!brawlPoseFor(s.id);
+    const forehandFollow =
+      !goalie &&
+      !wristBlocked &&
+      follow > 0.02 &&
+      world.lastShooter === s.id &&
+      !world.lastShotBackhand;
     if (world.windupCancel && follow <= 0.02 && wind <= 0.04) {
       wristFrom.current = null;
       wristBack.current = false;
@@ -5354,16 +7039,26 @@ export function PlayerMesh({
       wristLeft.current = 0;
       if (slapLoad || (slapRelease && !forehandFollow)) wristFrom.current = null;
       if (!forehandFollow) wristBack.current = false;
-    } else if (world.lastShooter === s.id && !world.lastShotSlap && world.time - world.lastShoot < 0.1 && wristShotAt.current !== world.lastShoot && (follow > 0.02 || wristFrom.current)) {
+    } else if (
+      world.lastShooter === s.id &&
+      !world.lastShotSlap &&
+      world.time - world.lastShoot < 0.1 &&
+      wristShotAt.current !== world.lastShoot &&
+      (follow > 0.02 || wristFrom.current)
+    ) {
       wristShotAt.current = world.lastShoot;
-      const span = Math.max(0.46, follow > 0.02 ? follow + Math.max(0, world.time - world.lastShoot) : 0.46);
+      const span = Math.max(
+        0.46,
+        follow > 0.02 ? follow + Math.max(0, world.time - world.lastShoot) : 0.46,
+      );
       wristSpan.current = span;
       wristLeft.current = span;
       wristHold.current = wristFrom.current ?? WRIST_CARRY;
       wristFrom.current = null;
       wristBack.current = world.lastShotBackhand;
     }
-    if (wristLeft.current > 0) wristLeft.current = Math.max(0, wristLeft.current - Math.min(0.05, delta || 0));
+    if (wristLeft.current > 0)
+      wristLeft.current = Math.max(0, wristLeft.current - Math.min(0.05, delta || 0));
     // Playback keeps advancing world.time, so the live 0.1s lastShoot gate never opens.
     // Drive the backhand release from the restored follow clock instead.
     if (
@@ -5398,7 +7093,13 @@ export function PlayerMesh({
           wristKey.flat = true;
         }
       } else wristKey = lerpWrist(WRIST_FOLLOW, settleKey, after.u);
-    } else if (!wristBlocked && !slapRelease && !slapLoad && wristLeft.current > 0 && wristSpan.current > 0) {
+    } else if (
+      !wristBlocked &&
+      !slapRelease &&
+      !slapLoad &&
+      wristLeft.current > 0 &&
+      wristSpan.current > 0
+    ) {
       const elapsed = wristSpan.current - wristLeft.current;
       const after = wristAfter(elapsed, wristSpan.current);
       const from = wristHold.current ?? WRIST_CARRY;
@@ -5408,7 +7109,16 @@ export function PlayerMesh({
       if (after.phase === "release") wristKey = lerpWrist(from, releaseKey, after.u);
       else if (after.phase === "follow") wristKey = lerpWrist(releaseKey, followKey, after.u);
       else wristKey = lerpWrist(followKey, settleKey, after.u);
-    } else if (!wristBlocked && !slapRelease && !slapLoad && follow <= 0.02 && wind > 0.04 && wind <= 0.5 && ownsPuck && (!world.windupCancel || world.replay)) {
+    } else if (
+      !wristBlocked &&
+      !slapRelease &&
+      !slapLoad &&
+      follow <= 0.02 &&
+      wind > 0.04 &&
+      wind <= 0.5 &&
+      ownsPuck &&
+      (!world.windupCancel || world.replay)
+    ) {
       const backhandWind = world.lastShotBackhand && s.id === world.userId;
       const loadKey = backhandWind ? BH_LOAD : WRIST_LOAD;
       const plantKey = backhandWind ? BH_PLANT : WRIST_PLANT;
@@ -5418,14 +7128,40 @@ export function PlayerMesh({
       wristFrom.current = wristKey;
     }
     const wrist = wristKey !== null;
-    const replaySlapFollow = world.replay && !wrist && follow > 0.02 && (world.lastShotSlap || world.lastShotKind === "slap");
-    const slap = !wrist && slapLoad ? slapStick(wind, follow) : replaySlapFollow ? slapStick(Math.max(wind, 1), follow) : null;
-    const carryPose = !goalie && world.puck.owner === index && !slapping && !wrist && !diving && !tumbling && !cheer && !rage && s.struck <= 0.2 && !brawlPoseFor(s.id);
+    const replaySlapFollow =
+      world.replay &&
+      !wrist &&
+      follow > 0.02 &&
+      (world.lastShotSlap || world.lastShotKind === "slap");
+    const slap =
+      !wrist && slapLoad
+        ? slapStick(wind, follow)
+        : replaySlapFollow
+          ? slapStick(Math.max(wind, 1), follow)
+          : null;
+    const carryPose =
+      !goalie &&
+      world.puck.owner === index &&
+      !slapping &&
+      !wrist &&
+      !diving &&
+      !tumbling &&
+      !cheer &&
+      !rage &&
+      s.struck <= 0.2 &&
+      !brawlPoseFor(s.id);
     const dekePose = carryPose && s.deke > 0.02;
     const sidePose = carryPose && !dekePose && s.stickPull > 0.02;
     const skillCarry =
-      carryPose && !dekePose && s.id === world.userId && useGame.getState().controlProfile === "stick";
-    const dekeAmt = dekePose ? dekePull(s.deke) : sidePose ? dekePull(0.525 * Math.min(1, s.stickPull)) : 0;
+      carryPose &&
+      !dekePose &&
+      s.id === world.userId &&
+      useGame.getState().controlProfile === "stick";
+    const dekeAmt = dekePose
+      ? dekePull(s.deke)
+      : sidePose
+        ? dekePull(0.525 * Math.min(1, s.stickPull))
+        : 0;
     const puckDrop =
       !goalie &&
       world.faceoff &&
@@ -5446,10 +7182,43 @@ export function PlayerMesh({
       s.struck <= 0.2 &&
       !brawlPoseFor(s.id) &&
       !rage;
-    const pokeReach = !puckDrop && !faceoffTaker && !goalie && world.puck.owner !== index && (poke || puckNearSkater(s)) && !slapping && !wrist && !diving && !tumbling && !cheer && !rage && s.hit <= 0 && s.struck <= 0.2 && !brawlPoseFor(s.id);
+    const pokeReach =
+      !puckDrop &&
+      !faceoffTaker &&
+      !goalie &&
+      world.puck.owner !== index &&
+      (poke || puckNearSkater(s)) &&
+      !slapping &&
+      !wrist &&
+      !diving &&
+      !tumbling &&
+      !cheer &&
+      !rage &&
+      s.hit <= 0 &&
+      s.struck <= 0.2 &&
+      !brawlPoseFor(s.id);
     let pokePosed = false;
-    const pokeStop = puckDrop || faceoffTaker || diving || tumbling || cheer || !!rage || !!brawlPoseFor(s.id) || slapping || wrist || s.hit > 0 || s.struck > 0.2;
-    const checking = !goalie && s.hit > 0 && !diving && !tumbling && s.struck <= 0.2 && !slapping && !wrist && !rage;
+    const pokeStop =
+      puckDrop ||
+      faceoffTaker ||
+      diving ||
+      tumbling ||
+      cheer ||
+      !!rage ||
+      !!brawlPoseFor(s.id) ||
+      slapping ||
+      wrist ||
+      s.hit > 0 ||
+      s.struck > 0.2;
+    const checking =
+      !goalie &&
+      s.hit > 0 &&
+      !diving &&
+      !tumbling &&
+      s.struck <= 0.2 &&
+      !slapping &&
+      !wrist &&
+      !rage;
     if (checking) {
       if (!checkWas.current) {
         checkElapsed.current = 0;
@@ -5458,11 +7227,33 @@ export function PlayerMesh({
       checkElapsed.current += Math.min(0.05, delta || 0);
     }
     checkWas.current = checking;
-    const checkT = checking ? checkTargets(checkSide.current, checkElapsed.current, s.hit, torsoPivot) : null;
-    const absorbK = !goalie && !tumbling && !diving && !rage && !checking && s.struck > 0.2 ? smooth01(Math.min(1, (Math.min(s.struck, 1.15) - 0.2) / 0.7)) : 0;
+    const checkT = checking
+      ? checkTargets(checkSide.current, checkElapsed.current, s.hit, torsoPivot)
+      : null;
+    const absorbK =
+      !goalie && !tumbling && !diving && !rage && !checking && s.struck > 0.2
+        ? smooth01(Math.min(1, (Math.min(s.struck, 1.15) - 0.2) / 0.7))
+        : 0;
     // These poses are gallery stamps. Poke and a plain shot swing still use the body below.
-    const defaultSkate = !diving && !(tumbling && !goalie) && !carryPose && !(wrist && wristKey) && !slap && !slapping && !pokeReach && !checkT && absorbK <= 0;
-    const stampedPose = diving || (!!tumbling && !goalie) || carryPose || (!!wrist && !!wristKey) || !!slap || !!checkT || absorbK > 0 || defaultSkate;
+    const defaultSkate =
+      !diving &&
+      !(tumbling && !goalie) &&
+      !carryPose &&
+      !(wrist && wristKey) &&
+      !slap &&
+      !slapping &&
+      !pokeReach &&
+      !checkT &&
+      absorbK <= 0;
+    const stampedPose =
+      diving ||
+      (!!tumbling && !goalie) ||
+      carryPose ||
+      (!!wrist && !!wristKey) ||
+      !!slap ||
+      !!checkT ||
+      absorbK > 0 ||
+      defaultSkate;
     if (body.current && !goalie && !rage && !stampedPose) {
       body.current.position.x = 0;
       let pitch = s.lean;
@@ -5501,7 +7292,17 @@ export function PlayerMesh({
           pokePosed = true;
         } else if (tumbleRise && hasPuck) applyStickAim(stick.current, carryOwnStickAim());
         else if (tumbleRise) applyStickAim(stick.current, readyStickAim());
-        else if (carryPose) applyStickAim(stick.current, dekePose ? dekeStickAim(s.deke) : skillCarry ? skillCarryStickAim(Math.max(-1, Math.min(1, s.stickPull))) : sidePose ? dekeStickAim(0.525 * Math.min(1, s.stickPull)) : carryOwnStickAim());
+        else if (carryPose)
+          applyStickAim(
+            stick.current,
+            dekePose
+              ? dekeStickAim(s.deke)
+              : skillCarry
+                ? skillCarryStickAim(Math.max(-1, Math.min(1, s.stickPull)))
+                : sidePose
+                  ? dekeStickAim(0.525 * Math.min(1, s.stickPull))
+                  : carryOwnStickAim(),
+          );
         else if (hasPuck || reach) applyStickAim(stick.current, carryStickAim());
         else if (!(puckDrop && !faceoffTaker) && !poseHasJoint(namedPoseFor(s, index), "stick")) {
           applyStickAim(stick.current, readyStickAim());
@@ -5515,8 +7316,33 @@ export function PlayerMesh({
           _handBot.set(0, layout.len * SKATER_GRIP_BOT, 0);
           stick.current.localToWorld(_handBot);
           bodyToLocal(body.current, _handBot);
-          gripSkaterHand(body.current, rArm.current, rFore.current, 0.24, 1.46, 0.06, _handTop.x, _handTop.y, _handTop.z, 1, true, stick.current);
-          gripSkaterHand(body.current, lArm.current, lFore.current, -0.26, 1.46, 0.06, _handBot.x, _handBot.y, _handBot.z, -1, true);
+          gripSkaterHand(
+            body.current,
+            rArm.current,
+            rFore.current,
+            0.24,
+            1.46,
+            0.06,
+            _handTop.x,
+            _handTop.y,
+            _handTop.z,
+            1,
+            true,
+            stick.current,
+          );
+          gripSkaterHand(
+            body.current,
+            lArm.current,
+            lFore.current,
+            -0.26,
+            1.46,
+            0.06,
+            _handBot.x,
+            _handBot.y,
+            _handBot.z,
+            -1,
+            true,
+          );
         } else if (!stampedPose && !fallHand && !wrist && !slap) {
           stick.current.updateWorldMatrix(true, false);
           body.current.updateWorldMatrix(true, false);
@@ -5529,11 +7355,38 @@ export function PlayerMesh({
           const armOpp = carryPose && s.poke <= 0.04 ? Math.sin(s.stride) * STRIDE_ARM : 0;
           const shX = -DEKE_SHOULDER * dekeAmt;
           const handsOn = carryPose || (tumbleRise && hasPuck);
-          gripSkaterHand(body.current, rArm.current, rFore.current, 0.24 + shX, 1.46, 0.06 + armOpp, _handTop.x, _handTop.y, _handTop.z, 1, handsOn, stick.current);
-          if (reach && !slapping && !tumbleRise && !checkT) hangSkaterArm(lArm.current, lFore.current, -1, 0.25);
-          else gripSkaterHand(body.current, lArm.current, lFore.current, -0.26 + shX, 1.46, 0.06 - armOpp, _handBot.x, _handBot.y, _handBot.z, -1, handsOn, null);
+          gripSkaterHand(
+            body.current,
+            rArm.current,
+            rFore.current,
+            0.24 + shX,
+            1.46,
+            0.06 + armOpp,
+            _handTop.x,
+            _handTop.y,
+            _handTop.z,
+            1,
+            handsOn,
+            stick.current,
+          );
+          if (reach && !slapping && !tumbleRise && !checkT)
+            hangSkaterArm(lArm.current, lFore.current, -1, 0.25);
+          else
+            gripSkaterHand(
+              body.current,
+              lArm.current,
+              lFore.current,
+              -0.26 + shX,
+              1.46,
+              0.06 - armOpp,
+              _handBot.x,
+              _handBot.y,
+              _handBot.z,
+              -1,
+              handsOn,
+              null,
+            );
         }
-
       }
     }
     if (stick.current && !rage && !goalieCheer) {
@@ -5572,7 +7425,18 @@ export function PlayerMesh({
     const rForeM = rFore.current;
     const lLegM = lLeg.current;
     const rLegM = rLeg.current;
-    if (!goalie && bodyM && stickM && bladeM && lArmM && rArmM && lForeM && rForeM && lLegM && rLegM) {
+    if (
+      !goalie &&
+      bodyM &&
+      stickM &&
+      bladeM &&
+      lArmM &&
+      rArmM &&
+      lForeM &&
+      rForeM &&
+      lLegM &&
+      rLegM
+    ) {
       if (pokePosed) {
         const snap = pokeSnap.current ?? (pokeSnap.current = freshPokeSnap());
         snap.stickQ.copy(stickM.quaternion);
@@ -5619,10 +7483,14 @@ export function PlayerMesh({
         const rThigh = rLegM.rotation.x;
         lLegM.rotation.x = snap.lThigh + (lThigh - snap.lThigh) * t;
         rLegM.rotation.x = snap.rThigh + (rThigh - snap.rThigh) * t;
-        if (lShin.current) lShin.current.rotation.x = snap.lKnee + (lShin.current.rotation.x - snap.lKnee) * t;
-        if (rShin.current) rShin.current.rotation.x = snap.rKnee + (rShin.current.rotation.x - snap.rKnee) * t;
-        if (lBoot.current) lBoot.current.rotation.x = snap.lBoot + (lBoot.current.rotation.x - snap.lBoot) * t;
-        if (rBoot.current) rBoot.current.rotation.x = snap.rBoot + (rBoot.current.rotation.x - snap.rBoot) * t;
+        if (lShin.current)
+          lShin.current.rotation.x = snap.lKnee + (lShin.current.rotation.x - snap.lKnee) * t;
+        if (rShin.current)
+          rShin.current.rotation.x = snap.rKnee + (rShin.current.rotation.x - snap.rKnee) * t;
+        if (lBoot.current)
+          lBoot.current.rotation.x = snap.lBoot + (lBoot.current.rotation.x - snap.lBoot) * t;
+        if (rBoot.current)
+          rBoot.current.rotation.x = snap.rBoot + (rBoot.current.rotation.x - snap.rBoot) * t;
         pokeLeft.current = Math.max(0, pokeLeft.current - Math.min(0.05, delta || 0));
         if (!rage && !brawlPoseFor(s.id)) orientTopHand(bodyM, rForeM, stickM);
       }
@@ -5636,13 +7504,43 @@ export function PlayerMesh({
       g.rotation.set(t.rx, t.ry, t.rz);
     }
     const bp = brawlPoseFor(s.id);
-    if (bp && !bp.ko && body.current && lArm.current && rArm.current && lFore.current && rFore.current) {
+    if (
+      bp &&
+      !bp.ko &&
+      body.current &&
+      lArm.current &&
+      rArm.current &&
+      lFore.current &&
+      rFore.current
+    ) {
       if (!goalie) resetTopGlove(rFore.current);
       body.current.rotation.set(0, 0, 0);
       body.current.position.y = torsoPlacedY(body.current, 0);
       if (bp.celeb) {
-        poseGloveAt(body.current, lArm.current, lFore.current, -0.26, 1.46, 0.06, -0.32, 1.94, 0.16, -1);
-        poseGloveAt(body.current, rArm.current, rFore.current, 0.24, 1.46, 0.06, 0.28, 1.9, 0.18, 1);
+        poseGloveAt(
+          body.current,
+          lArm.current,
+          lFore.current,
+          -0.26,
+          1.46,
+          0.06,
+          -0.32,
+          1.94,
+          0.16,
+          -1,
+        );
+        poseGloveAt(
+          body.current,
+          rArm.current,
+          rFore.current,
+          0.24,
+          1.46,
+          0.06,
+          0.28,
+          1.9,
+          0.18,
+          1,
+        );
         if (!goalie && stick.current) poseStickOneHand(stick.current, g, lFore.current, layout);
       } else if (!goalie && lLeg.current && rLeg.current) {
         lLeg.current.position.set(-0.18, 0.82, 0.04);
@@ -5654,7 +7552,8 @@ export function PlayerMesh({
       }
     }
     if (ring.current) {
-      ring.current.visible = world.userId === index || world.wingL === index || world.wingR === index;
+      ring.current.visible =
+        world.userId === index || world.wingL === index || world.wingR === index;
       if (!goalie) {
         // Original skater control ring: leave color and opacity alone (set by makeKitMats).
         ring.current.scale.set(1, 1, 1);
@@ -5730,10 +7629,17 @@ export function PlayerMesh({
     if (rSleeve.current) rSleeve.current.rotation.y = 0;
     if (rForeSleeve.current) rForeSleeve.current.rotation.y = 0;
     if (shadow.current || ring.current) playerShadowCom(body.current ?? g, _shadowCom);
-    if (shadow.current) plantRinkShadowAt(shadow.current, _shadowCom.x, _shadowCom.z, goalie ? 1.14 : 1);
+    if (shadow.current)
+      plantRinkShadowAt(shadow.current, _shadowCom.x, _shadowCom.z, goalie ? 1.14 : 1);
     if (ring.current) {
       // Same ice XZ as the shadow. Control scale is 1 for skaters and goalies.
-      plantFlatRinkMark(ring.current, _shadowCom.x, _shadowCom.z, ring.current.scale.x, ring.current.scale.z);
+      plantFlatRinkMark(
+        ring.current,
+        _shadowCom.x,
+        _shadowCom.z,
+        ring.current.scale.x,
+        ring.current.scale.z,
+      );
     }
     // Slap aim, arm IK, the lead leg, and the torso plant all run above. Stamp again
     // so every saved rotation and position is the last joint write of the frame.
@@ -5768,15 +7674,40 @@ export function PlayerMesh({
         foreSleeve: rForeSleeve.current,
       });
       if (shadow.current || ring.current) playerShadowCom(body.current, _shadowCom);
-      if (shadow.current) plantRinkShadowAt(shadow.current, _shadowCom.x, _shadowCom.z, goalie ? 1.14 : 1);
+      if (shadow.current)
+        plantRinkShadowAt(shadow.current, _shadowCom.x, _shadowCom.z, goalie ? 1.14 : 1);
       if (ring.current) {
-        plantFlatRinkMark(ring.current, _shadowCom.x, _shadowCom.z, ring.current.scale.x, ring.current.scale.z);
+        plantFlatRinkMark(
+          ring.current,
+          _shadowCom.x,
+          _shadowCom.z,
+          ring.current.scale.x,
+          ring.current.scale.z,
+        );
       }
     } else if (!showPreview) {
       if (DEBUG_POSE_FALLBACK && namedPoseFor(s, index) === null) {
         applyPoseJoints(goalie ? "goalieDebug" : "debug", poseGroups());
       }
       stampPoseOverride(index, s, poseGroups());
+      if (goalie) {
+        sampleGoaliePartShapes(s, {
+          body: body.current,
+          torso: torso.current,
+          shoulders: shoulders.current,
+          head: head.current,
+          lArm: lArm.current,
+          rArm: rArm.current,
+          lFore: lFore.current,
+          rFore: rFore.current,
+          blocker: blocker.current,
+          catcher: catcherGrp.current,
+          lShin: lShin.current,
+          rShin: rShin.current,
+          blade: bladeGrp.current,
+          shaft: shaftHold.current,
+        });
+      }
     }
     if (body.current) {
       playerShadowCom(body.current, _shadowCom);
@@ -5800,174 +7731,435 @@ export function PlayerMesh({
   };
 
   return (
-    <group ref={root} onClick={onJointClick && world.poseEditorActive ? selectPoseJoint : undefined}>
-      <mesh ref={shadow} geometry={shadowGeo} material={mats.shadow} rotation={[-Math.PI / 2, 0, 0]} position={[0, SHADOW_ICE_Y, 0]} />
+    <group
+      ref={root}
+      onClick={onJointClick && world.poseEditorActive ? selectPoseJoint : undefined}
+    >
+      <mesh
+        ref={shadow}
+        geometry={shadowGeo}
+        material={mats.shadow}
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, SHADOW_ICE_Y, 0]}
+      />
       <group ref={ring} visible={false}>
-        <mesh geometry={ringGeo} material={mats.ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]} />
+        <mesh
+          geometry={ringGeo}
+          material={mats.ring}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, 0.03, 0]}
+        />
       </group>
       <group ref={body}>
         <group name="torsoFrame" position={[0, -torsoPivot, 0]}>
-        <group ref={torso} name="torso" position={[0, torsoShift, 0]}>
-        <mesh geometry={torsoGeo} material={mats.jersey} position={[0, 1.116 - torsoShift, 0]} scale={[1, 0.75, 1]} castShadow />
-        <BackNumber material={mats.number} position={[0, 1.24 - torsoDrop - torsoShift, -0.13]} />
-        <JerseyCrest kitId={liveKitId} y={torsoMeshCenterY(liveKitId, false) + CREST_Y_LIFT - torsoShift} />
+          <group ref={torso} name="torso" position={[0, torsoShift, 0]}>
+            <mesh
+              geometry={torsoGeo}
+              material={mats.jersey}
+              position={[0, 1.116 - torsoShift, 0]}
+              scale={[1, 0.75, 1]}
+              castShadow
+            />
+            <BackNumber
+              material={mats.number}
+              position={[0, 1.24 - torsoDrop - torsoShift, -0.13]}
+            />
+            <JerseyCrest
+              kitId={liveKitId}
+              y={torsoMeshCenterY(liveKitId, false) + CREST_Y_LIFT - torsoShift}
+            />
 
-        <group ref={shoulders} name="shoulders" position={[0, 1.45 - torsoDrop - torsoShift, 0]}>
-        <group name="shoulderFrame" position={[0, -1.45, 0]}>
-        <group ref={head} position={[0, 1.54, 0.02]}>
-          <mesh geometry={helmetGeo} material={mats.helmet} position={[0, HELMET_POS_Y, 0]} castShadow />
-          {goalie ? <GoalieMask material={mats.cage} /> : null}
-        </group>
-        <ShoulderYoke kit={kit} mats={mats} goalie={goalie} seated={false} />
-        <group ref={lArm} position={[-0.237, 1.46, 0.06]}>
-          {kit.id === 0 ? (
-            <>
-              <mesh geometry={upperArmGeo} material={mats.yoke} position={[0, -0.14, 0.055]} scale={[1, 1, 0.5]} castShadow />
-              <mesh geometry={upperArmGeo} material={mats.jersey} position={[0, -0.14, -0.015]} scale={[1, 1, 0.5]} castShadow />
-            </>
-          ) : (
-            <mesh geometry={upperArmGeo} material={mats.sleeves} position={[0, -0.14, 0.02]} castShadow />
-          )}
-          <SleeveStripes kit={kit} mats={mats} />
-          <group ref={lFore} position={[0, -0.28, 0.02]}>
-            {kit.id === 0 ? (
-              <>
-                <mesh geometry={forearmGeo} material={mats.yoke} position={[0, -0.13, 0.062]} scale={[1, 1, 0.5]} />
-                <mesh geometry={forearmGeo} material={mats.jersey} position={[0, -0.13, -0.002]} scale={[1, 1, 0.5]} />
-              </>
-            ) : (
-              <mesh geometry={forearmGeo} material={mats.sleeves} position={[0, -0.13, 0.03]} />
-            )}
-            {goalie ? (
-              <>
-                <group ref={blocker} name="goalieBlocker" position={GOALIE_BLOCKER_POS} rotation={[0.12, 0, 0]}>
-                  <mesh geometry={gloveGeo} material={mats.gloves} rotation={BLOCKER_GLOVE_ROLL} castShadow />
-                  <mesh geometry={blockerBoardGeo} material={mats.blocker} position={BLOCKER_BOARD_AT} castShadow />
-                  <mesh geometry={blockerTrimGeo} material={mats.blocker} position={BLOCKER_TRIM_AT} />
+            <group
+              ref={shoulders}
+              name="shoulders"
+              position={[0, 1.45 - torsoDrop - torsoShift, 0]}
+            >
+              <group name="shoulderFrame" position={[0, -1.45, 0]}>
+                <group ref={head} position={[0, 1.54, 0.02]}>
+                  <mesh
+                    geometry={helmetGeo}
+                    material={mats.helmet}
+                    position={[0, HELMET_POS_Y, 0]}
+                    castShadow
+                  />
+                  {goalie ? <GoalieMask material={mats.cage} /> : null}
                 </group>
-                <group ref={stick} position={[0.03, -0.22 + layout.len / 3, 0.05]}>
-                  <mesh name="goalieKnob" ref={knobRef} geometry={knobGeo} material={mats.tape} />
-                  <group name="goalieShaft" ref={shaftHold} position={[0, -layout.len / 2, 0]} scale={[1, layout.len, 1]}>
-                    <mesh geometry={stickShaftGeo} material={mats.stick} position={[0, 0.14, 0]} scale={[1, 0.72, 1]} castShadow />
-                    <mesh geometry={goaliePaddleGeo} material={mats.tape} position={[0, -0.355, 0]} scale={[1, 0.58, 1]} castShadow />
-                  </group>
-                  <group name="goalieBlade" ref={bladeGrp} position={[0, -layout.len, 0]}>
-                    <mesh name="goalieIce" geometry={goalieIceGeo} material={mats.tape} position={[0, 0, GOALIE_ICE_CENTER_Z]} castShadow />
+                <ShoulderYoke kit={kit} mats={mats} goalie={goalie} seated={false} />
+                <group ref={lArm} position={[-0.237, 1.46, 0.06]}>
+                  {kit.id === 0 ? (
+                    <>
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.yoke}
+                        position={[0, -0.14, 0.055]}
+                        scale={[1, 1, 0.5]}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.jersey}
+                        position={[0, -0.14, -0.015]}
+                        scale={[1, 1, 0.5]}
+                        castShadow
+                      />
+                    </>
+                  ) : (
+                    <mesh
+                      geometry={upperArmGeo}
+                      material={mats.sleeves}
+                      position={[0, -0.14, 0.02]}
+                      castShadow
+                    />
+                  )}
+                  <SleeveStripes kit={kit} mats={mats} />
+                  <group ref={lFore} position={[0, -0.28, 0.02]}>
+                    {kit.id === 0 ? (
+                      <>
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.yoke}
+                          position={[0, -0.13, 0.062]}
+                          scale={[1, 1, 0.5]}
+                        />
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.jersey}
+                          position={[0, -0.13, -0.002]}
+                          scale={[1, 1, 0.5]}
+                        />
+                      </>
+                    ) : (
+                      <mesh
+                        geometry={forearmGeo}
+                        material={mats.sleeves}
+                        position={[0, -0.13, 0.03]}
+                      />
+                    )}
+                    {goalie ? (
+                      <>
+                        <group
+                          ref={blocker}
+                          name="goalieBlocker"
+                          position={GOALIE_BLOCKER_POS}
+                          rotation={[0.12, 0, 0]}
+                        >
+                          <mesh
+                            geometry={gloveGeo}
+                            material={mats.gloves}
+                            rotation={BLOCKER_GLOVE_ROLL}
+                            castShadow
+                          />
+                          <mesh
+                            geometry={blockerBoardGeo}
+                            material={mats.blocker}
+                            position={BLOCKER_BOARD_AT}
+                            castShadow
+                          />
+                          <mesh
+                            geometry={blockerTrimGeo}
+                            material={mats.blocker}
+                            position={BLOCKER_TRIM_AT}
+                          />
+                        </group>
+                        <group ref={stick} position={[0.03, -0.22 + layout.len / 3, 0.05]}>
+                          <mesh
+                            name="goalieKnob"
+                            ref={knobRef}
+                            geometry={knobGeo}
+                            material={mats.tape}
+                          />
+                          <group
+                            name="goalieShaft"
+                            ref={shaftHold}
+                            position={[0, -layout.len / 2, 0]}
+                            scale={[1, layout.len, 1]}
+                          >
+                            <mesh
+                              geometry={stickShaftGeo}
+                              material={mats.stick}
+                              position={[0, 0.14, 0]}
+                              scale={[1, 0.72, 1]}
+                              castShadow
+                            />
+                            <mesh
+                              geometry={goaliePaddleGeo}
+                              material={mats.tape}
+                              position={[0, -0.355, 0]}
+                              scale={[1, 0.58, 1]}
+                              castShadow
+                            />
+                          </group>
+                          <group name="goalieBlade" ref={bladeGrp} position={[0, -layout.len, 0]}>
+                            <mesh
+                              name="goalieIce"
+                              geometry={goalieIceGeo}
+                              material={mats.tape}
+                              position={[0, 0, GOALIE_ICE_CENTER_Z]}
+                              castShadow
+                            />
+                          </group>
+                        </group>
+                      </>
+                    ) : (
+                      <mesh
+                        ref={lGlove}
+                        name={SKATER_FIST_GLOVE}
+                        geometry={gloveGeo}
+                        material={mats.gloves}
+                        position={[0.02, -0.28, 0.06]}
+                        rotation={[0.4, 0.18, 0.1]}
+                        castShadow
+                      />
+                    )}
                   </group>
                 </group>
-              </>
-            ) : (
-              <mesh ref={lGlove} name={SKATER_FIST_GLOVE} geometry={gloveGeo} material={mats.gloves} position={[0.02, -0.28, 0.06]} rotation={[0.4, 0.18, 0.1]} castShadow />
-            )}
-          </group>
-        </group>
-        <group ref={rArm} position={[0.217, 1.46, 0.06]}>
-          <group ref={rSleeve}>
-            {kit.id === 0 ? (
-              <>
-                <mesh geometry={upperArmGeo} material={mats.yoke} position={[0, -0.14, 0.055]} scale={[1, 1, 0.5]} castShadow />
-                <mesh geometry={upperArmGeo} material={mats.jersey} position={[0, -0.14, -0.015]} scale={[1, 1, 0.5]} castShadow />
-              </>
-            ) : (
-              <mesh geometry={upperArmGeo} material={mats.sleeves} position={[0, -0.14, 0.02]} castShadow />
-            )}
-            <SleeveStripes kit={kit} mats={mats} />
-          </group>
-          <group ref={rFore} position={[0, -0.28, 0.02]}>
-            <group ref={rForeSleeve}>
-              {kit.id === 0 ? (
-                <>
-                  <mesh geometry={forearmGeo} material={mats.yoke} position={[0, -0.13, 0.062]} scale={[1, 1, 0.5]} />
-                  <mesh geometry={forearmGeo} material={mats.jersey} position={[0, -0.13, -0.002]} scale={[1, 1, 0.5]} />
-                </>
-              ) : (
-                <mesh geometry={forearmGeo} material={mats.sleeves} position={[0, -0.13, 0.03]} />
-              )}
+                <group ref={rArm} position={[0.217, 1.46, 0.06]}>
+                  <group ref={rSleeve}>
+                    {kit.id === 0 ? (
+                      <>
+                        <mesh
+                          geometry={upperArmGeo}
+                          material={mats.yoke}
+                          position={[0, -0.14, 0.055]}
+                          scale={[1, 1, 0.5]}
+                          castShadow
+                        />
+                        <mesh
+                          geometry={upperArmGeo}
+                          material={mats.jersey}
+                          position={[0, -0.14, -0.015]}
+                          scale={[1, 1, 0.5]}
+                          castShadow
+                        />
+                      </>
+                    ) : (
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.sleeves}
+                        position={[0, -0.14, 0.02]}
+                        castShadow
+                      />
+                    )}
+                    <SleeveStripes kit={kit} mats={mats} />
+                  </group>
+                  <group ref={rFore} position={[0, -0.28, 0.02]}>
+                    <group ref={rForeSleeve}>
+                      {kit.id === 0 ? (
+                        <>
+                          <mesh
+                            geometry={forearmGeo}
+                            material={mats.yoke}
+                            position={[0, -0.13, 0.062]}
+                            scale={[1, 1, 0.5]}
+                          />
+                          <mesh
+                            geometry={forearmGeo}
+                            material={mats.jersey}
+                            position={[0, -0.13, -0.002]}
+                            scale={[1, 1, 0.5]}
+                          />
+                        </>
+                      ) : (
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.sleeves}
+                          position={[0, -0.13, 0.03]}
+                        />
+                      )}
+                    </group>
+                    {goalie ? (
+                      <group ref={catcherGrp} position={CATCHER_PIVOT_LIVE}>
+                        <Catcher mats={mats} />
+                      </group>
+                    ) : (
+                      <mesh
+                        ref={rGlove}
+                        name={SKATER_TOP_GLOVE}
+                        geometry={gloveGeo}
+                        material={mats.gloves}
+                        position={[-0.01, -0.28, 0.07]}
+                        rotation={[0.5, -0.1, -0.08]}
+                        castShadow
+                      />
+                    )}
+                  </group>
+                </group>
+              </group>
             </group>
-            {goalie ? (
-              <group ref={catcherGrp} position={CATCHER_PIVOT_LIVE}>
-                <Catcher mats={mats} />
-              </group>
-            ) : (
-              <mesh ref={rGlove} name={SKATER_TOP_GLOVE} geometry={gloveGeo} material={mats.gloves} position={[-0.01, -0.28, 0.07]} rotation={[0.5, -0.1, -0.08]} castShadow />
-            )}
           </group>
-        </group>
-        </group>
-        </group>
-        </group>
 
-        <group ref={hips} name="hips" position={[0, SKATER_HIP_Y, 0]}>
-        <group name="hipsFrame" position={[0, -SKATER_HIP_Y, 0]}>
-        <mesh geometry={goalie ? pantsGeo : skaterPantsGeo} material={mats.pants} position={[0, goalie ? PANTS_Y_GOALIE : PANTS_Y_SKATER, 0]} castShadow />
-        <mesh geometry={pantStripeGeo} material={mats.stripe} position={[-PANT_STRIPE_X, goalie ? PANTS_Y_GOALIE : PANTS_Y_SKATER, 0]} scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]} />
-        <mesh geometry={pantStripeGeo} material={mats.stripe} position={[PANT_STRIPE_X, goalie ? PANTS_Y_GOALIE : PANTS_Y_SKATER, 0]} scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]} />
-        <group ref={lLeg} position={[goalie ? -0.14 : -SKATER_HIP_X, goalie ? 0.88 : SKATER_HIP_Y, 0]}>
-          {goalie ? (
-            <>
-              <GoalieThigh side={-1} mats={mats} />
-              <group ref={lShin} name="goalieStickPad" position={[0, -0.36, 0]}>
-                <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, -0.04]} />
-                <SockBands mats={mats} z={-0.04} />
-                <mesh geometry={goaliePadThighGeo} material={mats.pads} position={[0, 0.14, GOALIE_PAD_FACE_Z]} scale={[1.42 * 0.8, 0.48 * 1.2, 0.3]} castShadow />
-                <mesh geometry={goaliePadKneeGeo} material={mats.pads} position={[0, 0.02, GOALIE_PAD_FACE_Z]} scale={[1.42 * 0.8, 1.25 * 1.2, 0.276923]} />
-                <mesh name="goalieShinPad" geometry={goaliePadShinGeo} material={mats.pads} position={[-GOALIE_SHIN_LIFT, -GOALIE_SHIN_HALF_L, GOALIE_SHIN_MESH_Z]} castShadow />
-                <mesh geometry={goaliePadAnkleGeo} material={mats.pads} position={[0, 0.08, GOALIE_PAD_FACE_Z]} scale={[0.8, 1.2, 0.257143]} />
-                <group ref={lBoot}>
-                  <mesh geometry={goalieBootGeo} material={mats.skates} />
-                  <SkateSole mats={mats} goalie bladeName="goalieSkateBlade" position={[0, -0.06, 0]} />
-                </group>
+          <group ref={hips} name="hips" position={[0, SKATER_HIP_Y, 0]}>
+            <group name="hipsFrame" position={[0, -SKATER_HIP_Y, 0]}>
+              <mesh
+                geometry={goalie ? pantsGeo : skaterPantsGeo}
+                material={mats.pants}
+                position={[0, goalie ? PANTS_Y_GOALIE : PANTS_Y_SKATER, 0]}
+                castShadow
+              />
+              <mesh
+                geometry={pantStripeGeo}
+                material={mats.stripe}
+                position={[-PANT_STRIPE_X, goalie ? PANTS_Y_GOALIE : PANTS_Y_SKATER, 0]}
+                scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]}
+              />
+              <mesh
+                geometry={pantStripeGeo}
+                material={mats.stripe}
+                position={[PANT_STRIPE_X, goalie ? PANTS_Y_GOALIE : PANTS_Y_SKATER, 0]}
+                scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]}
+              />
+              <group
+                ref={lLeg}
+                position={[goalie ? -0.14 : -SKATER_HIP_X, goalie ? 0.88 : SKATER_HIP_Y, 0]}
+              >
+                {goalie ? (
+                  <>
+                    <GoalieThigh side={-1} mats={mats} />
+                    <group ref={lShin} name="goalieStickPad" position={[0, -0.36, 0]}>
+                      <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, -0.04]} />
+                      <SockBands mats={mats} z={-0.04} />
+                      <mesh
+                        geometry={goaliePadThighGeo}
+                        material={mats.pads}
+                        position={GOALIE_PAD_THIGH_AT}
+                        scale={GOALIE_PAD_THIGH_SCALE}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={goaliePadKneeGeo}
+                        material={mats.pads}
+                        position={GOALIE_PAD_KNEE_AT}
+                        scale={GOALIE_PAD_KNEE_SCALE}
+                      />
+                      <mesh
+                        name="goalieShinPad"
+                        geometry={goaliePadShinGeo}
+                        material={mats.pads}
+                        position={[-GOALIE_SHIN_LIFT, -GOALIE_SHIN_HALF_L, GOALIE_SHIN_MESH_Z]}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={goaliePadAnkleGeo}
+                        material={mats.pads}
+                        position={GOALIE_PAD_ANKLE_LIVE_AT}
+                        scale={GOALIE_PAD_ANKLE_SCALE}
+                      />
+                      <group ref={lBoot}>
+                        <mesh geometry={goalieBootGeo} material={mats.skates} />
+                        <SkateSole
+                          mats={mats}
+                          goalie
+                          bladeName="goalieSkateBlade"
+                          position={[0, -0.06, 0]}
+                        />
+                      </group>
+                    </group>
+                  </>
+                ) : (
+                  <>
+                    <mesh
+                      geometry={thighGeo}
+                      material={mats.pants}
+                      position={[0, -0.16, 0]}
+                      castShadow
+                    />
+                    <mesh
+                      geometry={thighStripeGeo}
+                      material={mats.stripe}
+                      position={[-0.082, -0.16, 0]}
+                    />
+                    <group ref={lShin} position={[0, -0.32, 0]}>
+                      <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, 0]} />
+                      <SockBands mats={mats} z={0} />
+                      <group ref={lBoot} position={[0, -0.3, 0.04]}>
+                        <mesh
+                          geometry={bootGeo}
+                          material={mats.skates}
+                          position={[0, -0.05, 0.02]}
+                        />
+                        <SkateSole mats={mats} position={[0, -0.12, 0.02]} />
+                      </group>
+                    </group>
+                  </>
+                )}
               </group>
-            </>
-          ) : (
-            <>
-              <mesh geometry={thighGeo} material={mats.pants} position={[0, -0.16, 0]} castShadow />
-              <mesh geometry={thighStripeGeo} material={mats.stripe} position={[-0.082, -0.16, 0]} />
-              <group ref={lShin} position={[0, -0.32, 0]}>
-                <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, 0]} />
-                <SockBands mats={mats} z={0} />
-                <group ref={lBoot} position={[0, -0.3, 0.04]}>
-                  <mesh geometry={bootGeo} material={mats.skates} position={[0, -0.05, 0.02]} />
-                  <SkateSole mats={mats} position={[0, -0.12, 0.02]} />
-                </group>
+              <group
+                ref={rLeg}
+                position={[goalie ? 0.14 : SKATER_HIP_X, goalie ? 0.88 : SKATER_HIP_Y, 0]}
+              >
+                {goalie ? (
+                  <>
+                    <GoalieThigh side={1} mats={mats} />
+                    <group ref={rShin} name="goalieGlovePad" position={[0, -0.36, 0]}>
+                      <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, -0.04]} />
+                      <SockBands mats={mats} z={-0.04} />
+                      <mesh
+                        geometry={goaliePadThighGeo}
+                        material={mats.pads}
+                        position={GOALIE_PAD_THIGH_AT}
+                        scale={GOALIE_PAD_THIGH_SCALE}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={goaliePadKneeGeo}
+                        material={mats.pads}
+                        position={GOALIE_PAD_KNEE_AT}
+                        scale={GOALIE_PAD_KNEE_SCALE}
+                      />
+                      <mesh
+                        name="goalieShinPad"
+                        geometry={goaliePadShinGeo}
+                        material={mats.pads}
+                        position={[GOALIE_SHIN_LIFT, -GOALIE_SHIN_HALF_L, GOALIE_SHIN_MESH_Z]}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={goaliePadAnkleGeo}
+                        material={mats.pads}
+                        position={GOALIE_PAD_ANKLE_LIVE_AT}
+                        scale={GOALIE_PAD_ANKLE_SCALE}
+                      />
+                      <group ref={rBoot}>
+                        <mesh geometry={goalieBootGeo} material={mats.skates} />
+                        <SkateSole
+                          mats={mats}
+                          goalie
+                          bladeName="goalieSkateBlade"
+                          position={[0, -0.06, 0]}
+                        />
+                      </group>
+                    </group>
+                  </>
+                ) : (
+                  <>
+                    <mesh
+                      geometry={thighGeo}
+                      material={mats.pants}
+                      position={[0, -0.16, 0]}
+                      castShadow
+                    />
+                    <mesh
+                      geometry={thighStripeGeo}
+                      material={mats.stripe}
+                      position={[0.082, -0.16, 0]}
+                    />
+                    <group ref={rShin} position={[0, -0.32, 0]}>
+                      <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, 0]} />
+                      <SockBands mats={mats} z={0} />
+                      <group ref={rBoot} position={[0, -0.3, 0.04]}>
+                        <mesh
+                          geometry={bootGeo}
+                          material={mats.skates}
+                          position={[0, -0.05, 0.02]}
+                        />
+                        <SkateSole mats={mats} position={[0, -0.12, 0.02]} />
+                      </group>
+                    </group>
+                  </>
+                )}
               </group>
-            </>
-          )}
-        </group>
-        <group ref={rLeg} position={[goalie ? 0.14 : SKATER_HIP_X, goalie ? 0.88 : SKATER_HIP_Y, 0]}>
-          {goalie ? (
-            <>
-              <GoalieThigh side={1} mats={mats} />
-              <group ref={rShin} name="goalieGlovePad" position={[0, -0.36, 0]}>
-                <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, -0.04]} />
-                <SockBands mats={mats} z={-0.04} />
-                <mesh geometry={goaliePadThighGeo} material={mats.pads} position={[0, 0.14, GOALIE_PAD_FACE_Z]} scale={[1.42 * 0.8, 0.48 * 1.2, 0.3]} castShadow />
-                <mesh geometry={goaliePadKneeGeo} material={mats.pads} position={[0, 0.02, GOALIE_PAD_FACE_Z]} scale={[1.42 * 0.8, 1.25 * 1.2, 0.276923]} />
-                <mesh name="goalieShinPad" geometry={goaliePadShinGeo} material={mats.pads} position={[GOALIE_SHIN_LIFT, -GOALIE_SHIN_HALF_L, GOALIE_SHIN_MESH_Z]} castShadow />
-                <mesh geometry={goaliePadAnkleGeo} material={mats.pads} position={[0, 0.08, GOALIE_PAD_FACE_Z]} scale={[0.8, 1.2, 0.257143]} />
-                <group ref={rBoot}>
-                  <mesh geometry={goalieBootGeo} material={mats.skates} />
-                  <SkateSole mats={mats} goalie bladeName="goalieSkateBlade" position={[0, -0.06, 0]} />
-                </group>
-              </group>
-            </>
-          ) : (
-            <>
-              <mesh geometry={thighGeo} material={mats.pants} position={[0, -0.16, 0]} castShadow />
-              <mesh geometry={thighStripeGeo} material={mats.stripe} position={[0.082, -0.16, 0]} />
-              <group ref={rShin} position={[0, -0.32, 0]}>
-                <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, 0]} />
-                <SockBands mats={mats} z={0} />
-                <group ref={rBoot} position={[0, -0.3, 0.04]}>
-                  <mesh geometry={bootGeo} material={mats.skates} position={[0, -0.05, 0.02]} />
-                  <SkateSole mats={mats} position={[0, -0.12, 0.02]} />
-                </group>
-              </group>
-            </>
-          )}
-        </group>
-        </group>
-        </group>
+            </group>
+          </group>
         </group>
       </group>
       {goalie ? null : (
@@ -5983,7 +8175,12 @@ export function PlayerMesh({
             </group>
           </group>
           <group ref={flyBlade} visible={false}>
-            <mesh geometry={stickShaftGeo} material={mats.stick} position={[0, layout.len * 0.25, 0]} scale={[1, layout.len * 0.5, 1]} />
+            <mesh
+              geometry={stickShaftGeo}
+              material={mats.stick}
+              position={[0, layout.len * 0.25, 0]}
+              scale={[1, layout.len * 0.5, 1]}
+            />
             <mesh geometry={skaterBladeGeo} material={mats.stick} />
             <mesh geometry={skaterTapeGeo} material={mats.tape} />
           </group>
@@ -6014,7 +8211,14 @@ function ShoulderYoke({
   const scaleY = goalie && !seated ? 1.04 : 1;
   if (kit.id !== 1) {
     return (
-      <mesh geometry={yokeTopGeo} material={mats.yoke} position={[0, y, 0]} scale={[scaleX, scaleY, 1]} castShadow />
+      <mesh
+        name="yoke"
+        geometry={yokeTopGeo}
+        material={mats.yoke}
+        position={[0, y, 0]}
+        scale={[scaleX, scaleY, 1]}
+        castShadow
+      />
     );
   }
   const yokeW = 0.61;
@@ -6024,10 +8228,22 @@ function ShoulderYoke({
   const capW = (yokeW - goldW) / 2;
   const capX = goldW / 2 + capW / 2;
   return (
-    <group position={[0, y, 0]} scale={[scaleX, scaleY, 1]}>
+    <group name="yoke" position={[0, y, 0]} scale={[scaleX, scaleY, 1]}>
       <mesh geometry={unitBoxGeo} material={mats.yoke} scale={[goldW, yokeH, yokeD]} castShadow />
-      <mesh geometry={unitBoxGeo} material={mats.pants} position={[-capX, 0, 0]} scale={[capW, yokeH, yokeD]} castShadow />
-      <mesh geometry={unitBoxGeo} material={mats.pants} position={[capX, 0, 0]} scale={[capW, yokeH, yokeD]} castShadow />
+      <mesh
+        geometry={unitBoxGeo}
+        material={mats.pants}
+        position={[-capX, 0, 0]}
+        scale={[capW, yokeH, yokeD]}
+        castShadow
+      />
+      <mesh
+        geometry={unitBoxGeo}
+        material={mats.pants}
+        position={[capX, 0, 0]}
+        scale={[capW, yokeH, yokeD]}
+        castShadow
+      />
     </group>
   );
 }
@@ -6085,15 +8301,44 @@ function SeatedLeg({
 }) {
   if (goalie) {
     return (
-      <group ref={thighRef} position={[side * 0.16, 0.12 * Math.cos(0.08) + 0.02 * Math.sin(0.08) - 0.16, -0.12 * Math.sin(0.08) + 0.02 * Math.cos(0.08) - 0.02]} rotation={[-Math.PI / 2 - 0.08, 0, side * 0.06]}>
+      <group
+        ref={thighRef}
+        position={[
+          side * 0.16,
+          0.12 * Math.cos(0.08) + 0.02 * Math.sin(0.08) - 0.16,
+          -0.12 * Math.sin(0.08) + 0.02 * Math.cos(0.08) - 0.02,
+        ]}
+        rotation={[-Math.PI / 2 - 0.08, 0, side * 0.06]}
+      >
         <GoalieThigh side={side} mats={mats} />
         <group ref={shinRef} position={[0, -0.36, 0]} rotation={[Math.PI / 2, 0, 0]}>
           <mesh geometry={shinGeo} material={mats.socks} position={[0, -0.15, -0.04]} />
           <SockBands mats={mats} z={-0.04} />
-          <mesh geometry={goaliePadThighGeo} material={mats.pads} position={[0, 0.14, GOALIE_PAD_FACE_Z]} scale={[1.42 * 0.8, 0.48 * 1.2, 0.3]} castShadow />
-          <mesh geometry={goaliePadKneeGeo} material={mats.pads} position={[0, 0.02, GOALIE_PAD_FACE_Z]} scale={[1.42 * 0.8, 1.25 * 1.2, 0.276923]} />
-          <mesh geometry={goaliePadShinGeo} material={mats.pads} position={[0, -GOALIE_SHIN_HALF_L, GOALIE_SHIN_MESH_Z]} castShadow />
-          <mesh geometry={goaliePadAnkleGeo} material={mats.pads} position={[0, -0.34, GOALIE_PAD_FACE_Z]} scale={[0.8, 1.2, 0.257143]} />
+          <mesh
+            geometry={goaliePadThighGeo}
+            material={mats.pads}
+            position={GOALIE_PAD_THIGH_AT}
+            scale={GOALIE_PAD_THIGH_SCALE}
+            castShadow
+          />
+          <mesh
+            geometry={goaliePadKneeGeo}
+            material={mats.pads}
+            position={GOALIE_PAD_KNEE_AT}
+            scale={GOALIE_PAD_KNEE_SCALE}
+          />
+          <mesh
+            geometry={goaliePadShinGeo}
+            material={mats.pads}
+            position={[0, -GOALIE_SHIN_HALF_L, GOALIE_SHIN_MESH_Z]}
+            castShadow
+          />
+          <mesh
+            geometry={goaliePadAnkleGeo}
+            material={mats.pads}
+            position={[0, -0.34, GOALIE_PAD_FACE_Z]}
+            scale={GOALIE_PAD_ANKLE_SCALE}
+          />
           <group ref={bootRef}>
             <mesh geometry={goalieBootGeo} material={mats.skates} position={[0, -0.42, 0.06]} />
             <SkateSole mats={mats} goalie position={[0, -0.48, 0.06]} />
@@ -6103,7 +8348,15 @@ function SeatedLeg({
     );
   }
   return (
-    <group ref={thighRef} position={[side * 0.19, 0.1 * Math.cos(0.08) + 0.02 * Math.sin(0.08) - 0.16, -0.1 * Math.sin(0.08) + 0.02 * Math.cos(0.08) - 0.02]} rotation={[-Math.PI / 2 - 0.08, 0, side * 0.08]}>
+    <group
+      ref={thighRef}
+      position={[
+        side * 0.19,
+        0.1 * Math.cos(0.08) + 0.02 * Math.sin(0.08) - 0.16,
+        -0.1 * Math.sin(0.08) + 0.02 * Math.cos(0.08) - 0.02,
+      ]}
+      rotation={[-Math.PI / 2 - 0.08, 0, side * 0.08]}
+    >
       <mesh geometry={thighGeo} material={mats.pants} position={[0, -0.17, 0]} castShadow />
       <mesh geometry={thighStripeGeo} material={mats.stripe} position={[side * 0.082, -0.17, 0]} />
       <group ref={shinRef} position={[0, -0.36, 0]} rotation={[Math.PI / 2, 0, 0]}>
@@ -6199,7 +8452,9 @@ export function SeatedPlayer({
     group.userData.torsoPivotY = torsoPivot;
     if (torso.current) torso.current.userData.torsoCentered = goalie ? 1 : 0;
     if (typeof prev === "number") {
-      group.position.add(new THREE.Vector3(0, torsoPivot - prev, 0).applyQuaternion(group.quaternion));
+      group.position.add(
+        new THREE.Vector3(0, torsoPivot - prev, 0).applyQuaternion(group.quaternion),
+      );
     } else group.position.set(0, torsoRestY, torsoRestZ);
   }, [goalie, torsoPivot, torsoRestY, torsoRestZ]);
   const poseGroups = (): Partial<Record<PoseJointId, THREE.Object3D | null>> => ({
@@ -6256,7 +8511,12 @@ export function SeatedPlayer({
       if (x !== 0 && Math.sign(x) !== sign) stick.current.position.x = -x;
     }
     const d = world.benchDump;
-    const near = seatX !== undefined && !!d && (d.phase !== "fly" || d.t > d.dur * 0.45) && ((d.kind === "help" && seatX > 0.4) || (d.kind === "shove" && seatX < -0.4)) && Math.abs(seatX - d.x1) < 2.8;
+    const near =
+      seatX !== undefined &&
+      !!d &&
+      (d.phase !== "fly" || d.t > d.dur * 0.45) &&
+      ((d.kind === "help" && seatX > 0.4) || (d.kind === "shove" && seatX < -0.4)) &&
+      Math.abs(seatX - d.x1) < 2.8;
     if (!near || !d) return;
     if (d.kind === "help") {
       g.rotation.x = seatPitch + 0.38 + Math.sin(world.time * 5.2) * 0.12;
@@ -6282,116 +8542,288 @@ export function SeatedPlayer({
   };
   return (
     <group onClick={onJointClick && world.poseEditorActive ? selectPoseJoint : undefined}>
-      {poseId === "bench" || poseId === "benchCelebrate" || poseId === "goalieBench" || poseId === "goalieBenchCelebrate" ? null : (
-        <mesh geometry={shadowGeo} material={mats.shadow} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0.18]} scale={[0.9, 1.15, 0.7]} />
+      {poseId === "bench" ||
+      poseId === "benchCelebrate" ||
+      poseId === "goalieBench" ||
+      poseId === "goalieBenchCelebrate" ? null : (
+        <mesh
+          geometry={shadowGeo}
+          material={mats.shadow}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, 0.02, 0.18]}
+          scale={[0.9, 1.15, 0.7]}
+        />
       )}
       <group ref={body} rotation={[seatPitch, 0, 0]}>
         <group name="torsoFrame" position={[0, -torsoPivot, 0]}>
-        <group ref={torso} name="torso" position={[0, torsoShift, 0]}>
-        <mesh geometry={torsoGeo} material={mats.jersey} position={[0, 0.456 - torsoShift, 0]} scale={[1, 0.75, 1]} castShadow />
-        <BackNumber material={mats.number} position={[0, 0.58 - torsoDrop - torsoShift, -0.13]} />
-        <JerseyCrest kitId={kit.id} y={torsoMeshCenterY(kit.id, true) + CREST_Y_LIFT - torsoShift} />
+          <group ref={torso} name="torso" position={[0, torsoShift, 0]}>
+            <mesh
+              geometry={torsoGeo}
+              material={mats.jersey}
+              position={[0, 0.456 - torsoShift, 0]}
+              scale={[1, 0.75, 1]}
+              castShadow
+            />
+            <BackNumber
+              material={mats.number}
+              position={[0, 0.58 - torsoDrop - torsoShift, -0.13]}
+            />
+            <JerseyCrest
+              kitId={kit.id}
+              y={torsoMeshCenterY(kit.id, true) + CREST_Y_LIFT - torsoShift}
+            />
 
-        <group ref={shoulders} name="shoulders" position={[0, 0.8 - torsoDrop - torsoShift, 0.02]}>
-        <group name="shoulderFrame" position={[0, -0.8, -0.02]}>
-        <group ref={head} position={[0, 0.88, 0.04]}>
-          <mesh geometry={helmetGeo} material={mats.helmet} position={[0, HELMET_POS_Y, 0]} castShadow />
-          {goalie ? <GoalieMask material={mats.cage} /> : null}
-        </group>
-        <ShoulderYoke kit={kit} mats={mats} goalie={goalie} seated />
-        <group ref={lArm} position={[-0.257, 0.76, 0.02]} rotation={[0.25, -0.2, -0.6]}>
-          {kit.id === 0 ? (
-            <>
-              <mesh geometry={upperArmGeo} material={mats.yoke} position={[0, -0.14, 0.055]} scale={[1, 1, 0.5]} castShadow />
-              <mesh geometry={upperArmGeo} material={mats.jersey} position={[0, -0.14, -0.015]} scale={[1, 1, 0.5]} castShadow />
-            </>
-          ) : (
-            <mesh geometry={upperArmGeo} material={mats.sleeves} position={[0, -0.14, 0.02]} castShadow />
-          )}
-          <SleeveStripes kit={kit} mats={mats} />
-          <group ref={lFore} position={[0, -0.28, 0.02]} rotation={[-1, 0.2, 0.4]}>
-            {kit.id === 0 ? (
-              <>
-                <mesh geometry={forearmGeo} material={mats.yoke} position={[0, -0.13, 0.062]} scale={[1, 1, 0.5]} />
-                <mesh geometry={forearmGeo} material={mats.jersey} position={[0, -0.13, -0.002]} scale={[1, 1, 0.5]} />
-              </>
-            ) : (
-              <mesh geometry={forearmGeo} material={mats.sleeves} position={[0, -0.13, 0.03]} />
-            )}
-            {goalie ? (
-              <group ref={lHand} position={GOALIE_BLOCKER_POS}>
-                <group name="goalieBlocker" position={GOALIE_BLOCKER_IN_HAND} rotation={[0.12, 0, 0]}>
-                  <mesh geometry={gloveGeo} material={mats.gloves} position={BLOCKER_GLOVE_SEATED} rotation={BLOCKER_GLOVE_ROLL} castShadow />
-                  <mesh geometry={blockerBoardGeo} material={mats.blocker} position={BLOCKER_BOARD_SEATED} castShadow />
-                  <mesh geometry={blockerTrimGeo} material={mats.blocker} position={BLOCKER_TRIM_SEATED} />
+            <group
+              ref={shoulders}
+              name="shoulders"
+              position={[0, 0.8 - torsoDrop - torsoShift, 0.02]}
+            >
+              <group name="shoulderFrame" position={[0, -0.8, -0.02]}>
+                <group ref={head} position={[0, 0.88, 0.04]}>
+                  <mesh
+                    geometry={helmetGeo}
+                    material={mats.helmet}
+                    position={[0, HELMET_POS_Y, 0]}
+                    castShadow
+                  />
+                  {goalie ? <GoalieMask material={mats.cage} /> : null}
+                </group>
+                <ShoulderYoke kit={kit} mats={mats} goalie={goalie} seated />
+                <group ref={lArm} position={[-0.257, 0.76, 0.02]} rotation={[0.25, -0.2, -0.6]}>
+                  {kit.id === 0 ? (
+                    <>
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.yoke}
+                        position={[0, -0.14, 0.055]}
+                        scale={[1, 1, 0.5]}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.jersey}
+                        position={[0, -0.14, -0.015]}
+                        scale={[1, 1, 0.5]}
+                        castShadow
+                      />
+                    </>
+                  ) : (
+                    <mesh
+                      geometry={upperArmGeo}
+                      material={mats.sleeves}
+                      position={[0, -0.14, 0.02]}
+                      castShadow
+                    />
+                  )}
+                  <SleeveStripes kit={kit} mats={mats} />
+                  <group ref={lFore} position={[0, -0.28, 0.02]} rotation={[-1, 0.2, 0.4]}>
+                    {kit.id === 0 ? (
+                      <>
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.yoke}
+                          position={[0, -0.13, 0.062]}
+                          scale={[1, 1, 0.5]}
+                        />
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.jersey}
+                          position={[0, -0.13, -0.002]}
+                          scale={[1, 1, 0.5]}
+                        />
+                      </>
+                    ) : (
+                      <mesh
+                        geometry={forearmGeo}
+                        material={mats.sleeves}
+                        position={[0, -0.13, 0.03]}
+                      />
+                    )}
+                    {goalie ? (
+                      <group ref={lHand} position={GOALIE_BLOCKER_POS}>
+                        <group
+                          name="goalieBlocker"
+                          position={GOALIE_BLOCKER_IN_HAND}
+                          rotation={[0.12, 0, 0]}
+                        >
+                          <mesh
+                            geometry={gloveGeo}
+                            material={mats.gloves}
+                            position={BLOCKER_GLOVE_SEATED}
+                            rotation={BLOCKER_GLOVE_ROLL}
+                            castShadow
+                          />
+                          <mesh
+                            geometry={blockerBoardGeo}
+                            material={mats.blocker}
+                            position={BLOCKER_BOARD_SEATED}
+                            castShadow
+                          />
+                          <mesh
+                            geometry={blockerTrimGeo}
+                            material={mats.blocker}
+                            position={BLOCKER_TRIM_SEATED}
+                          />
+                        </group>
+                      </group>
+                    ) : (
+                      <mesh
+                        ref={lHand}
+                        geometry={gloveGeo}
+                        material={mats.gloves}
+                        position={[0.02, -0.28, 0.04]}
+                        rotation={[0.35, 0.1, 0.08]}
+                        castShadow
+                      />
+                    )}
+                  </group>
+                </group>
+                <group ref={rArm} position={[0.257, 0.76, 0.02]} rotation={[0.25, 0.2, 0.6]}>
+                  {kit.id === 0 ? (
+                    <>
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.yoke}
+                        position={[0, -0.14, 0.055]}
+                        scale={[1, 1, 0.5]}
+                        castShadow
+                      />
+                      <mesh
+                        geometry={upperArmGeo}
+                        material={mats.jersey}
+                        position={[0, -0.14, -0.015]}
+                        scale={[1, 1, 0.5]}
+                        castShadow
+                      />
+                    </>
+                  ) : (
+                    <mesh
+                      geometry={upperArmGeo}
+                      material={mats.sleeves}
+                      position={[0, -0.14, 0.02]}
+                      castShadow
+                    />
+                  )}
+                  <SleeveStripes kit={kit} mats={mats} />
+                  <group ref={rFore} position={[0, -0.28, 0.02]} rotation={[-1, -0.2, -0.4]}>
+                    {kit.id === 0 ? (
+                      <>
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.yoke}
+                          position={[0, -0.13, 0.062]}
+                          scale={[1, 1, 0.5]}
+                        />
+                        <mesh
+                          geometry={forearmGeo}
+                          material={mats.jersey}
+                          position={[0, -0.13, -0.002]}
+                          scale={[1, 1, 0.5]}
+                        />
+                      </>
+                    ) : (
+                      <mesh
+                        geometry={forearmGeo}
+                        material={mats.sleeves}
+                        position={[0, -0.13, 0.03]}
+                      />
+                    )}
+                    {goalie ? (
+                      <group ref={rHand} position={CATCHER_PIVOT_SEAT}>
+                        <Catcher mats={mats} seated />
+                      </group>
+                    ) : (
+                      <mesh
+                        ref={rHand}
+                        geometry={gloveGeo}
+                        material={mats.gloves}
+                        position={[-0.01, -0.28, 0.05]}
+                        rotation={[0.4, -0.08, -0.06]}
+                        castShadow
+                      />
+                    )}
+                  </group>
                 </group>
               </group>
-            ) : (
-              <mesh ref={lHand} geometry={gloveGeo} material={mats.gloves} position={[0.02, -0.28, 0.04]} rotation={[0.35, 0.1, 0.08]} castShadow />
-            )}
+            </group>
+            <group rotation={[-seatPitch, 0, 0]} position={[0, -torsoShift, 0]}>
+              {goalie ? (
+                <group ref={stick} position={seatedStickPos} rotation={[0.04, Math.PI, 0]}>
+                  <mesh name="goalieKnob" geometry={knobGeo} material={mats.tape} />
+                  <mesh
+                    geometry={stickShaftGeo}
+                    material={mats.stick}
+                    position={[0, SEATED_SHAFT_Y - SEATED_GOALIE_KNOB_Y, 0]}
+                    scale={[1, SEATED_SHAFT_SY, 1]}
+                  />
+                  <mesh
+                    geometry={goaliePaddleGeo}
+                    material={mats.tape}
+                    position={[0, SEATED_PADDLE_Y - SEATED_GOALIE_KNOB_Y, 0]}
+                    scale={[1, SEATED_PADDLE_SY, 1]}
+                  />
+                  <group ref={bladeGrp} position={[0, -SEATED_GOALIE_KNOB_Y, 0]}>
+                    <mesh
+                      geometry={goalieIceGeo}
+                      material={mats.tape}
+                      position={[0, 0, GOALIE_ICE_CENTER_Z]}
+                    />
+                  </group>
+                </group>
+              ) : (
+                <group
+                  ref={stick}
+                  position={[holdStick ? -0.58 : 0.58, 0.05, 0.16]}
+                  rotation={[0.06, Math.PI, 0]}
+                >
+                  <group position={[0, 0.59, 0]} scale={[1, 1.18, 1]}>
+                    <mesh geometry={stickShaftGeo} material={mats.stick} />
+                  </group>
+                  <mesh geometry={knobGeo} material={mats.tape} position={[0, 1.18, 0]} />
+                  <group ref={bladeGrp}>
+                    <mesh geometry={skaterBladeGeo} material={mats.stick} />
+                    <mesh geometry={skaterTapeGeo} material={mats.tape} />
+                  </group>
+                </group>
+              )}
+            </group>
           </group>
-        </group>
-        <group ref={rArm} position={[0.257, 0.76, 0.02]} rotation={[0.25, 0.2, 0.6]}>
-          {kit.id === 0 ? (
-            <>
-              <mesh geometry={upperArmGeo} material={mats.yoke} position={[0, -0.14, 0.055]} scale={[1, 1, 0.5]} castShadow />
-              <mesh geometry={upperArmGeo} material={mats.jersey} position={[0, -0.14, -0.015]} scale={[1, 1, 0.5]} castShadow />
-            </>
-          ) : (
-            <mesh geometry={upperArmGeo} material={mats.sleeves} position={[0, -0.14, 0.02]} castShadow />
-          )}
-          <SleeveStripes kit={kit} mats={mats} />
-          <group ref={rFore} position={[0, -0.28, 0.02]} rotation={[-1, -0.2, -0.4]}>
-            {kit.id === 0 ? (
-              <>
-                <mesh geometry={forearmGeo} material={mats.yoke} position={[0, -0.13, 0.062]} scale={[1, 1, 0.5]} />
-                <mesh geometry={forearmGeo} material={mats.jersey} position={[0, -0.13, -0.002]} scale={[1, 1, 0.5]} />
-              </>
-            ) : (
-              <mesh geometry={forearmGeo} material={mats.sleeves} position={[0, -0.13, 0.03]} />
-            )}
-            {goalie ? (
-              <group ref={rHand} position={CATCHER_PIVOT_SEAT}>
-                <Catcher mats={mats} seated />
-              </group>
-            ) : (
-              <mesh ref={rHand} geometry={gloveGeo} material={mats.gloves} position={[-0.01, -0.28, 0.05]} rotation={[0.4, -0.08, -0.06]} castShadow />
-            )}
+          <group ref={hips} name="hips" position={[0, 0.16, 0.02]}>
+            <mesh
+              geometry={goalie ? pantsGeo : skaterPantsGeo}
+              material={mats.pants}
+              position={[0, goalie ? PANTS_Y_SEAT : PANTS_Y_SEAT_SKATER, 0]}
+              castShadow
+            />
+            <mesh
+              geometry={pantStripeGeo}
+              material={mats.stripe}
+              position={[-PANT_STRIPE_X, goalie ? PANTS_Y_SEAT : PANTS_Y_SEAT_SKATER, 0]}
+              scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]}
+            />
+            <mesh
+              geometry={pantStripeGeo}
+              material={mats.stripe}
+              position={[PANT_STRIPE_X, goalie ? PANTS_Y_SEAT : PANTS_Y_SEAT_SKATER, 0]}
+              scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]}
+            />
+            <SeatedLeg
+              side={-1}
+              mats={mats}
+              goalie={goalie}
+              thighRef={lLeg}
+              shinRef={lShin}
+              bootRef={lBoot}
+            />
+            <SeatedLeg
+              side={1}
+              mats={mats}
+              goalie={goalie}
+              thighRef={rLeg}
+              shinRef={rShin}
+              bootRef={rBoot}
+            />
           </group>
-        </group>
-        </group>
-        </group>
-        <group rotation={[-seatPitch, 0, 0]} position={[0, -torsoShift, 0]}>
-      {goalie ? (
-        <group ref={stick} position={seatedStickPos} rotation={[0.04, Math.PI, 0]}>
-          <mesh name="goalieKnob" geometry={knobGeo} material={mats.tape} />
-          <mesh geometry={stickShaftGeo} material={mats.stick} position={[0, SEATED_SHAFT_Y - SEATED_GOALIE_KNOB_Y, 0]} scale={[1, SEATED_SHAFT_SY, 1]} />
-          <mesh geometry={goaliePaddleGeo} material={mats.tape} position={[0, SEATED_PADDLE_Y - SEATED_GOALIE_KNOB_Y, 0]} scale={[1, SEATED_PADDLE_SY, 1]} />
-          <group ref={bladeGrp} position={[0, -SEATED_GOALIE_KNOB_Y, 0]}>
-            <mesh geometry={goalieIceGeo} material={mats.tape} position={[0, 0, GOALIE_ICE_CENTER_Z]} />
-          </group>
-        </group>
-      ) : (
-        <group ref={stick} position={[holdStick ? -0.58 : 0.58, 0.05, 0.16]} rotation={[0.06, Math.PI, 0]}>
-          <group position={[0, 0.59, 0]} scale={[1, 1.18, 1]}>
-            <mesh geometry={stickShaftGeo} material={mats.stick} />
-          </group>
-          <mesh geometry={knobGeo} material={mats.tape} position={[0, 1.18, 0]} />
-          <group ref={bladeGrp}>
-            <mesh geometry={skaterBladeGeo} material={mats.stick} />
-            <mesh geometry={skaterTapeGeo} material={mats.tape} />
-          </group>
-        </group>
-      )}
-        </group>
-        </group>
-        <group ref={hips} name="hips" position={[0, 0.16, 0.02]}>
-          <mesh geometry={goalie ? pantsGeo : skaterPantsGeo} material={mats.pants} position={[0, goalie ? PANTS_Y_SEAT : PANTS_Y_SEAT_SKATER, 0]} castShadow />
-          <mesh geometry={pantStripeGeo} material={mats.stripe} position={[-PANT_STRIPE_X, goalie ? PANTS_Y_SEAT : PANTS_Y_SEAT_SKATER, 0]} scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]} />
-          <mesh geometry={pantStripeGeo} material={mats.stripe} position={[PANT_STRIPE_X, goalie ? PANTS_Y_SEAT : PANTS_Y_SEAT_SKATER, 0]} scale={goalie ? [1, PANTS_H / 0.2, 1] : [1, SKATER_PANTS_H / 0.2, 1]} />
-          <SeatedLeg side={-1} mats={mats} goalie={goalie} thighRef={lLeg} shinRef={lShin} bootRef={lBoot} />
-          <SeatedLeg side={1} mats={mats} goalie={goalie} thighRef={rLeg} shinRef={rShin} bootRef={rBoot} />
-        </group>
         </group>
       </group>
     </group>
@@ -6421,7 +8853,12 @@ const REF_BOOT = new THREE.Vector3(0, -0.3, 0.04);
 const REF_FORE = new THREE.Vector3(0, -0.28, 0.02);
 const _refHip = new THREE.Vector3();
 
-function restRefRig(body: THREE.Group, lLeg: THREE.Group, rLeg: THREE.Group, shadow: THREE.Mesh | null) {
+function restRefRig(
+  body: THREE.Group,
+  lLeg: THREE.Group,
+  rLeg: THREE.Group,
+  shadow: THREE.Mesh | null,
+) {
   body.position.set(0, 0, 0);
   body.rotation.set(0, 0, 0);
   lLeg.position.set(-0.13, REF_HIP, 0);
@@ -6465,7 +8902,16 @@ function refAbsorbK(struck: number): number {
   return smooth01(Math.min(1, (Math.min(struck, 1.15) - 0.2) / 0.7));
 }
 
-function poseRefLeg(leg: THREE.Group, shin: THREE.Group | null, boot: THREE.Group | null, x: number, thigh: number, knee: number, bootX: number, roll: number) {
+function poseRefLeg(
+  leg: THREE.Group,
+  shin: THREE.Group | null,
+  boot: THREE.Group | null,
+  x: number,
+  thigh: number,
+  knee: number,
+  bootX: number,
+  roll: number,
+) {
   leg.position.set(x, REF_HIP, 0);
   leg.rotation.set(thigh, 0, roll);
   if (shin) {
@@ -6514,8 +8960,26 @@ function poseRefChecked(
     body.position.set(0, drop, bz);
     body.rotation.set(pitch, 0, 0);
     const bootX = checkBoot(pitch, planted.thigh, knee, RECV_DORSI);
-    poseRefLeg(lLeg, lShin, lBoot, -0.13, planted.thigh * absorbK, knee * absorbK, bootX * absorbK, 0);
-    poseRefLeg(rLeg, rShin, rBoot, 0.13, planted.thigh * absorbK, knee * absorbK, bootX * absorbK, 0);
+    poseRefLeg(
+      lLeg,
+      lShin,
+      lBoot,
+      -0.13,
+      planted.thigh * absorbK,
+      knee * absorbK,
+      bootX * absorbK,
+      0,
+    );
+    poseRefLeg(
+      rLeg,
+      rShin,
+      rBoot,
+      0.13,
+      planted.thigh * absorbK,
+      knee * absorbK,
+      bootX * absorbK,
+      0,
+    );
     restRefArm(lArm, lFore, -0.24);
     restRefArm(rArm, rFore, 0.24);
   } else {
@@ -6526,8 +8990,26 @@ function poseRefChecked(
     body.rotation.set(0, 0, 0);
     const u = Math.min(1, Math.max(0, 1 - r.struck / TUMBLE_STRIKE));
     const tuck = u * u * (3 - 2 * u);
-    poseRefLeg(lLeg, lShin, lBoot, -0.13, 0.05 + 0.8 * tuck, 0.25 + 0.45 * tuck, -0.16 + 0.26 * tuck, -0.22 * tuck);
-    poseRefLeg(rLeg, rShin, rBoot, 0.13, 0.05 + 1.1 * tuck, 0.25 + 0.6 * tuck, -0.16 + 0.28 * tuck, 0.28 * tuck);
+    poseRefLeg(
+      lLeg,
+      lShin,
+      lBoot,
+      -0.13,
+      0.05 + 0.8 * tuck,
+      0.25 + 0.45 * tuck,
+      -0.16 + 0.26 * tuck,
+      -0.22 * tuck,
+    );
+    poseRefLeg(
+      rLeg,
+      rShin,
+      rBoot,
+      0.13,
+      0.05 + 1.1 * tuck,
+      0.25 + 0.6 * tuck,
+      -0.16 + 0.28 * tuck,
+      0.28 * tuck,
+    );
     if (pose === "knockout") {
       if (lArm) {
         lArm.position.set(-0.26, 1.46, 0.06);
@@ -6614,7 +9096,14 @@ function applyRefPreview(
     if (shadow) plantRinkShadow(shadow, 0, 0, 1);
     return;
   }
-  const prev = { x: r.x, z: r.z, yaw: r.yaw, struck: r.struck, tumble: r.tumble, tumbleSpin: r.tumbleSpin };
+  const prev = {
+    x: r.x,
+    z: r.z,
+    yaw: r.yaw,
+    struck: r.struck,
+    tumble: r.tumble,
+    tumbleSpin: r.tumbleSpin,
+  };
   r.x = 0;
   r.z = 0;
   r.yaw = 0;
@@ -6622,7 +9111,22 @@ function applyRefPreview(
   r.tumble = viewerNum(args, "tumble", 1);
   r.tumbleSpin = viewerNum(args, "tumbleSpin", 0);
   try {
-    poseRefChecked(r, root, body, lArm, lFore, rArm, rFore, lLeg, lShin, lBoot, rLeg, rShin, rBoot, shadow);
+    poseRefChecked(
+      r,
+      root,
+      body,
+      lArm,
+      lFore,
+      rArm,
+      rFore,
+      lLeg,
+      lShin,
+      lBoot,
+      rLeg,
+      rShin,
+      rBoot,
+      shadow,
+    );
   } finally {
     r.x = prev.x;
     r.z = prev.z;
@@ -6685,7 +9189,23 @@ export function RefereeMesh({ slot = 0 }: { slot?: 0 | 1 | 2 | 3 }) {
     if (!g || !b || !ll || !rl) return;
     const refPreview = functionViewerRef();
     if (refPreview) {
-      applyRefPreview(refPreview, r, g, b, lArm.current, lFore.current, rArm.current, rFore.current, ll, lShin.current, lBoot.current, rl, rShin.current, rBoot.current, shadow.current);
+      applyRefPreview(
+        refPreview,
+        r,
+        g,
+        b,
+        lArm.current,
+        lFore.current,
+        rArm.current,
+        rFore.current,
+        ll,
+        lShin.current,
+        lBoot.current,
+        rl,
+        rShin.current,
+        rBoot.current,
+        shadow.current,
+      );
       return;
     }
     g.position.set(r.x, 0, r.z);
@@ -6740,75 +9260,121 @@ export function RefereeMesh({ slot = 0 }: { slot?: 0 | 1 | 2 | 3 }) {
 
   return (
     <group ref={root}>
-      <mesh ref={shadow} geometry={refShadowGeo} rotation={[-Math.PI / 2, 0, 0]} position={[0, SHADOW_ICE_Y, 0]}>
+      <mesh
+        ref={shadow}
+        geometry={refShadowGeo}
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, SHADOW_ICE_Y, 0]}
+      >
         <meshBasicMaterial color="#000000" transparent opacity={0.1} depthWrite={false} />
       </mesh>
       <group ref={body}>
-          <mesh geometry={refNeck} material={mats.white} position={[0, 1.52, 0.02]} />
-          <mesh geometry={refHelmet} material={mats.helm} position={[0, 1.62, 0.02]} />
-          <mesh geometry={refTorso} material={mats.white} position={[0, 1.18, 0]} />
-          {[1, 3, 5, 7, 9].map((i) => {
-            const x = -0.2 + (i + 0.5) * REF_BAND;
-            return <mesh key={`f${i}`} geometry={refStripe} material={mats.black} position={[x, 1.18, 0]} />;
-          })}
-          {[1, 3, 5, 7].map((i) => {
-            const z = -0.14 + (i + 0.5) * REF_SIDE_BAND;
+        <mesh geometry={refNeck} material={mats.white} position={[0, 1.52, 0.02]} />
+        <mesh geometry={refHelmet} material={mats.helm} position={[0, 1.62, 0.02]} />
+        <mesh geometry={refTorso} material={mats.white} position={[0, 1.18, 0]} />
+        {[1, 3, 5, 7, 9].map((i) => {
+          const x = -0.2 + (i + 0.5) * REF_BAND;
+          return (
+            <mesh
+              key={`f${i}`}
+              geometry={refStripe}
+              material={mats.black}
+              position={[x, 1.18, 0]}
+            />
+          );
+        })}
+        {[1, 3, 5, 7].map((i) => {
+          const z = -0.14 + (i + 0.5) * REF_SIDE_BAND;
+          return (
+            <group key={`sd${i}`}>
+              <mesh geometry={refSideStripe} material={mats.black} position={[0.21, 1.18, z]} />
+              <mesh geometry={refSideStripe} material={mats.black} position={[-0.21, 1.18, z]} />
+            </group>
+          );
+        })}
+        <mesh geometry={refPants} material={mats.pants} position={[0, 0.84, 0]} />
+        <group ref={lArm} position={[-0.24, 1.46, 0]}>
+          <mesh geometry={refArm} material={mats.white} position={[0, -0.2, 0]} />
+          {[1, 3].map((i) => {
+            const x = -0.06 + (i + 0.5) * refArmBand;
             return (
-              <group key={`sd${i}`}>
-                <mesh geometry={refSideStripe} material={mats.black} position={[0.21, 1.18, z]} />
-                <mesh geometry={refSideStripe} material={mats.black} position={[-0.21, 1.18, z]} />
-              </group>
+              <mesh
+                key={`ls${i}`}
+                geometry={refArmStripe}
+                material={mats.black}
+                position={[x, -0.2, 0]}
+              />
             );
           })}
-          <mesh geometry={refPants} material={mats.pants} position={[0, 0.84, 0]} />
-          <group ref={lArm} position={[-0.24, 1.46, 0]}>
-            <mesh geometry={refArm} material={mats.white} position={[0, -0.2, 0]} />
-            {[1, 3].map((i) => {
-              const x = -0.06 + (i + 0.5) * refArmBand;
-              return <mesh key={`ls${i}`} geometry={refArmStripe} material={mats.black} position={[x, -0.2, 0]} />;
-            })}
-            {[1, 3].map((i) => {
-              const z = -0.065 + (i + 0.5) * refArmBand;
-              return <mesh key={`lz${i}`} geometry={refArmSideStripe} material={mats.black} position={[0, -0.2, z]} />;
-            })}
-            <mesh geometry={refBand} material={mats.orange} position={[0, -0.26, 0]} />
-            <group ref={lFore} position={[0, -0.28, 0.02]}>
-              <mesh geometry={gloveGeo} material={mats.black} position={[0, -0.16, 0]} />
+          {[1, 3].map((i) => {
+            const z = -0.065 + (i + 0.5) * refArmBand;
+            return (
+              <mesh
+                key={`lz${i}`}
+                geometry={refArmSideStripe}
+                material={mats.black}
+                position={[0, -0.2, z]}
+              />
+            );
+          })}
+          <mesh geometry={refBand} material={mats.orange} position={[0, -0.26, 0]} />
+          <group ref={lFore} position={[0, -0.28, 0.02]}>
+            <mesh geometry={gloveGeo} material={mats.black} position={[0, -0.16, 0]} />
+          </group>
+        </group>
+        <group ref={rArm} position={[0.24, 1.46, 0]}>
+          <mesh geometry={refArm} material={mats.white} position={[0, -0.2, 0]} />
+          {[1, 3].map((i) => {
+            const x = -0.06 + (i + 0.5) * refArmBand;
+            return (
+              <mesh
+                key={`rs${i}`}
+                geometry={refArmStripe}
+                material={mats.black}
+                position={[x, -0.2, 0]}
+              />
+            );
+          })}
+          {[1, 3].map((i) => {
+            const z = -0.065 + (i + 0.5) * refArmBand;
+            return (
+              <mesh
+                key={`rz${i}`}
+                geometry={refArmSideStripe}
+                material={mats.black}
+                position={[0, -0.2, z]}
+              />
+            );
+          })}
+          <mesh geometry={refBand} material={mats.orange} position={[0, -0.26, 0]} />
+          <group ref={rFore} position={[0, -0.28, 0.02]}>
+            <mesh geometry={gloveGeo} material={mats.black} position={[0, -0.16, 0]} />
+          </group>
+        </group>
+        <group ref={lLeg} position={[-0.13, REF_HIP, 0]}>
+          <mesh geometry={refLeg} material={mats.pants} position={[0, 0.55 - REF_HIP, 0]} />
+          <group ref={lShin} position={[0, -0.32, 0]}>
+            <group ref={lBoot} position={[0, -0.3, 0.04]}>
+              <mesh geometry={refBoot} material={mats.helm} position={[0, 0.06, 0]} />
+              <SkateSole
+                mats={{ blade: mats.blade, skates: mats.helm, mask: mats.mask }}
+                position={[0, -0.01, 0]}
+              />
             </group>
           </group>
-          <group ref={rArm} position={[0.24, 1.46, 0]}>
-            <mesh geometry={refArm} material={mats.white} position={[0, -0.2, 0]} />
-            {[1, 3].map((i) => {
-              const x = -0.06 + (i + 0.5) * refArmBand;
-              return <mesh key={`rs${i}`} geometry={refArmStripe} material={mats.black} position={[x, -0.2, 0]} />;
-            })}
-            {[1, 3].map((i) => {
-              const z = -0.065 + (i + 0.5) * refArmBand;
-              return <mesh key={`rz${i}`} geometry={refArmSideStripe} material={mats.black} position={[0, -0.2, z]} />;
-            })}
-            <mesh geometry={refBand} material={mats.orange} position={[0, -0.26, 0]} />
-            <group ref={rFore} position={[0, -0.28, 0.02]}>
-              <mesh geometry={gloveGeo} material={mats.black} position={[0, -0.16, 0]} />
+        </group>
+        <group ref={rLeg} position={[0.13, REF_HIP, 0]}>
+          <mesh geometry={refLeg} material={mats.pants} position={[0, 0.55 - REF_HIP, 0]} />
+          <group ref={rShin} position={[0, -0.32, 0]}>
+            <group ref={rBoot} position={[0, -0.3, 0.04]}>
+              <mesh geometry={refBoot} material={mats.helm} position={[0, 0.06, 0]} />
+              <SkateSole
+                mats={{ blade: mats.blade, skates: mats.helm, mask: mats.mask }}
+                position={[0, -0.01, 0]}
+              />
             </group>
           </group>
-          <group ref={lLeg} position={[-0.13, REF_HIP, 0]}>
-            <mesh geometry={refLeg} material={mats.pants} position={[0, 0.55 - REF_HIP, 0]} />
-            <group ref={lShin} position={[0, -0.32, 0]}>
-              <group ref={lBoot} position={[0, -0.3, 0.04]}>
-                <mesh geometry={refBoot} material={mats.helm} position={[0, 0.06, 0]} />
-                <SkateSole mats={{ blade: mats.blade, skates: mats.helm, mask: mats.mask }} position={[0, -0.01, 0]} />
-              </group>
-            </group>
-          </group>
-          <group ref={rLeg} position={[0.13, REF_HIP, 0]}>
-            <mesh geometry={refLeg} material={mats.pants} position={[0, 0.55 - REF_HIP, 0]} />
-            <group ref={rShin} position={[0, -0.32, 0]}>
-              <group ref={rBoot} position={[0, -0.3, 0.04]}>
-                <mesh geometry={refBoot} material={mats.helm} position={[0, 0.06, 0]} />
-                <SkateSole mats={{ blade: mats.blade, skates: mats.helm, mask: mats.mask }} position={[0, -0.01, 0]} />
-              </group>
-            </group>
-          </group>
+        </group>
       </group>
     </group>
   );
@@ -6819,7 +9385,9 @@ const ghostBandGeo = new THREE.TorusGeometry(0.04, 0.006, 6, 14);
 
 function DrillGhostPucks() {
   const root = useRef<THREE.Group>(null);
-  const pool = useRef<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; bandMat: THREE.MeshStandardMaterial }[]>([]);
+  const pool = useRef<
+    { mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; bandMat: THREE.MeshStandardMaterial }[]
+  >([]);
   useLayoutEffect(
     () => () => {
       for (const slot of pool.current) {
@@ -6987,13 +9555,18 @@ export function PuckMesh() {
       // Team color of current owner, else last passer, else last shooter.
       const ownerId = world.puck.owner ?? world.lastPasser ?? world.lastShooter;
       const skater = ownerId !== null ? world.skaters[ownerId] : undefined;
-      let r = 0.9, g = 0.94, b = 1;
+      let r = 0.9,
+        g = 0.94,
+        b = 1;
       if (skater) {
-        const kitId = skater.side === "home" ? useGame.getState().homeKit : useGame.getState().awayKit;
+        const kitId =
+          skater.side === "home" ? useGame.getState().homeKit : useGame.getState().awayKit;
         const kit = kitById(kitId);
         const hex = kit.id === 5 ? "#e8e8e8" : kit.ribbon;
         const c = new THREE.Color(hex);
-        r = c.r; g = c.g; b = c.b;
+        r = c.r;
+        g = c.g;
+        b = c.b;
       }
 
       const halfW = 0.052; // puck radius
