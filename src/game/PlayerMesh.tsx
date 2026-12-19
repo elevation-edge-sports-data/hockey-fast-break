@@ -1769,9 +1769,9 @@ function seatBlade(stick: THREE.Group, blade: THREE.Group, lock = true) {
   if (minY < Infinity && (lock || minY < STICK_ICE_Y)) stick.position.y += STICK_ICE_Y - minY;
 }
 
-/** Backskate chest points at the other end. Otherwise the sim yaw, which already does. */
+/** Backskate chest points at the other end. A goalie's save yaw already does. */
 function meshYaw(s: Skater): number {
-  if (s.backskate) return faceYaw(s.side);
+  if (s.backskate && s.kind !== "goalie") return faceYaw(s.side);
   return s.yaw;
 }
 

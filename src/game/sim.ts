@@ -1332,6 +1332,8 @@ function resetSkaters(): void {
   ironStanceEnd = 0;
   ironStanceT = -20;
   ironPoseLatch.clear();
+  goalieYawSide.clear();
+  goalieReleaseCover.clear();
   rimRide = null;
   boardRide = null;
   boardBank = null;
@@ -1871,6 +1873,8 @@ let ironStanceEnd: 1 | -1 | 0 = 0;
 let ironStanceT = -20;
 /** Pose chosen for this iron shot, so the hands do not flicker as the puck moves. */
 const ironPoseLatch = new Map<number, { shoot: number; pose: string }>();
+/** +1 is the blocker side of this goalie (world +Z when attackDir > 0). */
+const goalieYawSide = new Map<number, 1 | -1>();
 let ironResolved: "in" | "back" | "out" | null = null;
 let drillPipeHit = false;
 let drillFromPass = false;
@@ -12300,47 +12304,147 @@ function goalieRetrievePoint(s: Skater): { x: number; z: number } {
   return clampGoalieLooseSkate(s, at.tx, at.tz);
 }
 
+/** One turnToward. Matches the old crease rate. */
+const GOALIE_YAW_RATE = 7;
+/** Blocker board offset already used by onBlockerSave. Bias uses this reach. */
+const GOALIE_YAW_REACH = 0.42;
+const GOALIE_YAW_BIAS_MAX = 0.35;
+/** Lateral deadzone so a puck on the chest does not flip the open side. */
+const GOALIE_YAW_DEAD = 0.12;
+/** Butterfly and poke stay nearly square. Upright hands may open to the cage guard. */
+const GOALIE_YAW_SQUARE = 0.45;
+
+function wrapPi(d: number): number {
+  let a = d;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+/**
+ * Save facing.
+ * faceYaw for attack +X is −π/2. heading (−sin yaw, −cos yaw) is then world +X.
+ * Increasing yaw turns that heading toward world −Z, the glove (body +X).
+ * Attack −X is the mirror: +π/2 faces −X, and increasing yaw still opens the glove.
+ * Blocker bias is the negative delta. The ±π/2 clamp is the old cage guard.
+ */
+function goalieYawHand(s: Skater): 1 | -1 | 0 {
+  const manual = goalieHandSavePose(s);
+  if (manual === "goalieGloveSave") return 1;
+  if (manual === "goalieBlockerSave") return -1;
+  const iron = ironDefensePose(s);
+  if (iron === "goalieUprightGlove" || iron === "goalieGloveSave") return 1;
+  if (iron === "goalieUprightBlocker" || iron === "goalieBlockerSave") return -1;
+  const corner = shotTopCornerHand(s);
+  if (corner === "glove") return 1;
+  if (corner === "blocker") return -1;
+  return 0;
+}
+
+function goalieYawOpen(s: Skater, hand: 1 | -1 | 0): number {
+  if (hand !== 0) return Math.PI / 2;
+  if (goaliePokeCheckPose(s)) return GOALIE_YAW_SQUARE;
+  if (goalieZKind(s) === "butterfly" || goalieButterflyPose(s)) return GOALIE_YAW_SQUARE;
+  return Math.PI / 2;
+}
+
+function goalieOnIceX(s: Skater, x: number): boolean {
+  const defend = defendDir(s.side);
+  const mouth = defend * GOAL_LINE_X;
+  return (mouth - x) * defend > -0.35;
+}
+
+/**
+ * While the shooter still has it, look at the stick blade (the release).
+ * meetZ is the same depth compression the crease slide uses, and only
+ * stands in when the blade is not up-ice of the goalie.
+ */
+function goalieOwnedMeet(s: Skater, blade: { x: number; z: number }): { x: number; z: number } {
+  const defend = defendDir(s.side);
+  const attack = attackDir(s.side);
+  const mouth = defend * GOAL_LINE_X;
+  const depth = Math.max(0.5, Math.abs(s.x - mouth));
+  const along = Math.max(depth, Math.abs(blade.x - mouth));
+  const zMax = GOAL_W / 2 - (s.side === "home" ? 0.18 : 0.32);
+  const meetZ = Math.max(-zMax, Math.min(zMax, blade.z * (depth / along)));
+  if ((blade.x - s.x) * attack > 0.35) return { x: blade.x, z: blade.z };
+  return { x: s.x + attack * 1.5, z: meetZ };
+}
+
+function goalieThreatPoint(s: Skater): { x: number; z: number } | null {
+  const puck = world.puck;
+  const holder = puck.owner !== null ? world.skaters[puck.owner] : null;
+  if (holder && holder.side !== s.side && holder.kind !== "goalie" && goalieOnIceX(s, holder.x)) {
+    const blade = stickBlade(holder);
+    if (goalieOnIceX(s, blade.x)) return goalieOwnedMeet(s, blade);
+  }
+  if (goalieOnIceX(s, puck.x)) return { x: puck.x, z: puck.z };
+  let best = Infinity;
+  let found: { x: number; z: number } | null = null;
+  for (const o of world.skaters) {
+    if (o.side === s.side || o.kind === "goalie" || !goalieOnIceX(s, o.x)) continue;
+    const d = Math.hypot(o.x - s.x, o.z - s.z);
+    if (d < best) {
+      best = d;
+      found = o;
+    }
+  }
+  return found;
+}
+
+function goalieThreatYaw(s: Skater): number {
+  const rest = faceYaw(s.side);
+  const threat = goalieThreatPoint(s);
+  if (!threat) {
+    goalieYawSide.delete(s.id);
+    return rest;
+  }
+  const dx = threat.x - s.x;
+  const dz = threat.z - s.z;
+  const dist = Math.hypot(dx, dz);
+  const hand = goalieYawHand(s);
+  const open = goalieYawOpen(s, hand);
+  const blockerDir = attackDir(s.side) > 0 ? 1 : -1;
+  const lateral = dz * blockerDir;
+  let side = goalieYawSide.get(s.id);
+  if (lateral > GOALIE_YAW_DEAD) side = 1;
+  else if (lateral < -GOALIE_YAW_DEAD) side = -1;
+  if (side === 1 || side === -1) goalieYawSide.set(s.id, side);
+
+  let dYaw: number;
+  if (dist < 0.08) {
+    dYaw = wrapPi(s.yaw - rest);
+  } else {
+    const bias =
+      hand === 0 ? 0 : hand * Math.min(GOALIE_YAW_BIAS_MAX, Math.atan(GOALIE_YAW_REACH / Math.max(dist, 0.45)));
+    dYaw = wrapPi(Math.atan2(-dx, -dz) + bias - rest);
+  }
+  if (dYaw > open) dYaw = open;
+  if (dYaw < -open) dYaw = -open;
+  // Blocker side stays at or below square. Glove side stays at or above it.
+  if (side === 1) dYaw = Math.min(0, dYaw);
+  else if (side === -1) dYaw = Math.max(0, dYaw);
+  return rest + dYaw;
+}
+
+function faceGoalieThreat(s: Skater, dt: number): void {
+  const target = goalieThreatYaw(s);
+  s.yaw = turnToward(s.yaw, -Math.sin(target), -Math.cos(target), GOALIE_YAW_RATE, dt);
+}
+
 /**
  * Chest stays on the ice side of this goalie's own net.
- * A puck or skater in front may turn the shoulders. Nothing turns them into the cage.
+ * The save hand turns toward the threat. Nothing turns the chest into the cage.
  */
 function orientGoalieOut(s: Skater, dt: number): void {
   if (s.dive > 0 || s.tumble !== 0 || s.stun > 0.08) return;
-  const rest = faceYaw(s.side);
-  const faceRest = () => {
-    s.yaw = turnToward(s.yaw, -Math.sin(rest), -Math.cos(rest), 7, dt);
-  };
   if (world.puck.owner === s.id) {
-    faceRest();
+    goalieYawSide.delete(s.id);
+    const rest = faceYaw(s.side);
+    s.yaw = turnToward(s.yaw, -Math.sin(rest), -Math.cos(rest), GOALIE_YAW_RATE, dt);
     return;
   }
-  const defend = defendDir(s.side);
-  const mouth = defend * GOAL_LINE_X;
-  const onIce = (x: number) => (mouth - x) * defend > -0.35;
-  const puck = world.puck;
-  let tx = s.x + attackDir(s.side);
-  let tz = s.z;
-  if (onIce(puck.x)) {
-    tx = puck.x;
-    tz = puck.z;
-  } else {
-    let best = Infinity;
-    for (const o of world.skaters) {
-      if (o.side === s.side || o.kind === "goalie" || !onIce(o.x)) continue;
-      const d = Math.hypot(o.x - s.x, o.z - s.z);
-      if (d < best) {
-        best = d;
-        tx = o.x;
-        tz = o.z;
-      }
-    }
-  }
-  const want = turnToward(s.yaw, tx - s.x, tz - s.z, 6, dt);
-  let dYaw = want - rest;
-  while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-  while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-  dYaw = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, dYaw));
-  s.yaw = turnToward(s.yaw, -Math.sin(rest + dYaw), -Math.cos(rest + dYaw), 7, dt);
+  faceGoalieThreat(s, dt);
 }
 
 function skateGoalieTo(s: Skater, tx: number, tz: number, dt: number): void {
@@ -12706,6 +12810,7 @@ function ironSlideRate(s: Skater): number {
 /** Butterfly or slide onto the post. Does not stop because the puck will ding. */
 function slideGoalieToPost(s: Skater, zPost: number, dt: number): void {
   const spot = postSaveAnchor(s, zPost);
+  spot.z = limitReleasedCreaseZ(s, spot.z);
   const dx = spot.x - s.x;
   const dz = spot.z - s.z;
   const dist = Math.hypot(dx, dz);
@@ -12728,8 +12833,7 @@ function slideGoalieToPost(s: Skater, zPost: number, dt: number): void {
     s.rPad = Math.max(s.rPad, 0.62);
   }
   collideSkater(s);
-  const rest = faceYaw(s.side);
-  s.yaw = turnToward(s.yaw, -Math.sin(rest), -Math.cos(rest), 6, dt);
+  faceGoalieThreat(s, dt);
 }
 
 type BarContact = { z: number; y: number };
@@ -12835,6 +12939,7 @@ function findBarContact(side: 1 | -1): BarContact | null {
 /** Slide onto the crossbar. No poke: that flare must not beat the inbound save. */
 function slideGoalieToBar(s: Skater, zBar: number, dt: number): void {
   const spot = barSaveAnchor(s, zBar);
+  spot.z = limitReleasedCreaseZ(s, spot.z);
   const dx = spot.x - s.x;
   const dz = spot.z - s.z;
   const dist = Math.hypot(dx, dz);
@@ -12852,8 +12957,7 @@ function slideGoalieToBar(s: Skater, zBar: number, dt: number): void {
   s.lPad = Math.max(s.lPad, 0.55);
   s.rPad = Math.max(s.rPad, 0.55);
   collideSkater(s);
-  const rest = faceYaw(s.side);
-  s.yaw = turnToward(s.yaw, -Math.sin(rest), -Math.cos(rest), 6, dt);
+  faceGoalieThreat(s, dt);
 }
 
 /** Post or bar seal for either goalie. A clear miss returns false and leaves him alone. */
@@ -12862,6 +12966,18 @@ function sealIronThreat(s: Skater, dt: number): boolean {
   if (s.stun > 0.04 || s.struck > 0.18 || s.tumble !== 0) return false;
   const ironPlay = ironThreat(goalieOwnEnd(s));
   if (!ironPlay) return false;
+  // One-timers: the forward sweep can latch a post the shot never meets.
+  // A crossing on the other post, or well inside, is a false seal.
+  if (ironPlay.kind === "post") {
+    const cross = shotMouthCrossZ(s);
+    if (cross !== null) {
+      const opposite =
+        Math.sign(cross) !== Math.sign(ironPlay.z) && Math.abs(cross) > 0.18;
+      const wellInside =
+        Math.abs(cross) < GOAL_W / 2 - 0.22 && Math.abs(cross - ironPlay.z) > 0.28;
+      if (opposite || wellInside) return false;
+    }
+  }
   s.dive = 0;
   goalieDiveSave.delete(s.id);
   if (ironPlay.kind === "post") slideGoalieToPost(s, ironPlay.z, dt);
@@ -13313,6 +13429,161 @@ export function goalieInterceptCreasePose(s: Skater): "goalieButterfly" | "goali
 
 const goalieDekeLat = new Set<number>();
 
+/**
+ * Stay-and-reach record for one launched flight at this net.
+ * Away end −1, line −GOAL_LINE_X. A puck at (−15.9, 3.97) with v (−11.7, −23.3)
+ * crosses the goalie's x near z −17, outside the stick, so −CREASE_R is not an intercept.
+ */
+type ReleaseCover = {
+  px: number;
+  pz: number;
+  vx: number;
+  vz: number;
+  gx: number;
+  gz: number;
+};
+
+const goalieReleaseCover = new Map<number, ReleaseCover>();
+/** 45 mph. Slower loose pucks keep the crease intercept. */
+const RELEASE_COVER_SPEED = 20;
+/** Cosine under this is a deflection or a rebound. Drag along the same line stays. */
+const RELEASE_COVER_TURN = 0.7;
+/** Shot-track step cap. A crossing this slide cannot meet is not an intercept. */
+const RELEASE_COVER_SLIDE = 6.2;
+const RELEASE_OPEN_SLOP = 0.03;
+
+function clearReleaseFlight(s: Skater): boolean {
+  const puck = world.puck;
+  if (puck.owner !== null) return false;
+  const end = goalieOwnEnd(s);
+  const line = end * GOAL_LINE_X;
+  // In front of this goal line. end +1: puck.x < line. end −1: puck.x > line.
+  if ((puck.x - line) * end > -0.05) return false;
+  if (Math.hypot(puck.vx, puck.vz) < RELEASE_COVER_SPEED) return false;
+  return puck.vx * end > 5;
+}
+
+function releaseFlightEnded(s: Skater, cover: ReleaseCover): boolean {
+  const puck = world.puck;
+  if (puck.owner !== null) return true;
+  const end = goalieOwnEnd(s);
+  const line = end * GOAL_LINE_X;
+  if ((puck.x - line) * end > 0.05) return true;
+  const sp0 = Math.hypot(cover.vx, cover.vz);
+  const sp = Math.hypot(puck.vx, puck.vz);
+  if (sp0 < 1 || sp < 1) return true;
+  return (cover.vx * puck.vx + cover.vz * puck.vz) / (sp0 * sp) < RELEASE_COVER_TURN;
+}
+
+/** Latch on the first clear frame. A new flight stores the goalie where he is now. */
+function syncReleaseCover(s: Skater): ReleaseCover | null {
+  const held = goalieReleaseCover.get(s.id);
+  if (held && releaseFlightEnded(s, held)) goalieReleaseCover.delete(s.id);
+  if (!goalieReleaseCover.has(s.id)) {
+    if (!clearReleaseFlight(s)) return null;
+    const puck = world.puck;
+    goalieReleaseCover.set(s.id, {
+      px: puck.x,
+      pz: puck.z,
+      vx: puck.vx,
+      vz: puck.vz,
+      gx: s.x,
+      gz: s.z,
+    });
+  }
+  return goalieReleaseCover.get(s.id) ?? null;
+}
+
+/**
+ * Where the stored ray crosses the goalie's release x.
+ * end +1, vx > 0, t = (gx − px) / vx. end −1, vx < 0, the same quotient is positive.
+ * Null when that point is outside the stick plus the shot-slide budget.
+ */
+function releaseInterceptZ(cover: ReleaseCover, end: 1 | -1): number | null {
+  if (cover.vx * end <= 0.1) return null;
+  const line = end * GOAL_LINE_X;
+  if ((cover.gx - line) * end > 0.05) return null;
+  const t = (cover.gx - cover.px) / cover.vx;
+  if (!(t > 0 && t <= GOALIE_INTERCEPT_LOOK)) return null;
+  const zAt = cover.pz + cover.vz * t;
+  const reach = GOALIE_STICK_LEN + 0.2;
+  if (Math.abs(zAt - cover.gz) > reach + RELEASE_COVER_SLIDE * t) return null;
+  return zAt;
+}
+
+function releaseRayCovered(
+  px: number,
+  pz: number,
+  mx: number,
+  mz: number,
+  gx: number,
+  gz: number,
+  reach: number,
+): boolean {
+  const dx = mx - px;
+  const dz = mz - pz;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-8) return Math.hypot(gx - px, gz - pz) <= reach;
+  let t = ((gx - px) * dx + (gz - pz) * dz) / len2;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(gx - (px + dx * t), gz - (pz + dz * t)) <= reach;
+}
+
+/** Uncovered length of this goal mouth as seen from the stored puck. */
+function releaseOpening(cover: ReleaseCover, line: number, gz: number): number {
+  const half = GOAL_W / 2;
+  const reach = GOALIE_STICK_LEN + 0.2;
+  const n = 96;
+  const step = GOAL_W / n;
+  let open = 0;
+  for (let i = 0; i < n; i++) {
+    const mz = -half + step * (i + 0.5);
+    if (!releaseRayCovered(cover.px, cover.pz, line, mz, cover.gx, gz, reach)) open += step;
+  }
+  return open;
+}
+
+function closerToIntercept(z: number, base: number, hit: number): boolean {
+  return Math.abs(z - hit) < Math.abs(base - hit) - 1e-3;
+}
+
+function pastIntercept(z: number, base: number, hit: number): boolean {
+  if (Math.abs(hit - base) < 1e-4) return Math.abs(z - hit) > 1e-3;
+  return (z - hit) * (base - hit) < 0;
+}
+
+/**
+ * Keep a proposed crease z only when it moves toward a reachable point on the
+ * stored ray and the mouth it leaves open is no larger than staying put.
+ * Anything else aims back at the baseline. The caller still integrates.
+ */
+function limitReleasedCreaseZ(s: Skater, proposedZ: number): number {
+  const cover = syncReleaseCover(s);
+  if (!cover) return proposedZ;
+  const end = goalieOwnEnd(s);
+  const line = end * GOAL_LINE_X;
+  const hit = releaseInterceptZ(cover, end);
+  const stayOpen = releaseOpening(cover, line, cover.gz);
+  const keeps =
+    hit !== null &&
+    closerToIntercept(proposedZ, cover.gz, hit) &&
+    !pastIntercept(proposedZ, cover.gz, hit) &&
+    releaseOpening(cover, line, proposedZ) <= stayOpen + RELEASE_OPEN_SLOP;
+  if (keeps) return proposedZ;
+  if (hit === null || !closerToIntercept(proposedZ, cover.gz, hit)) return cover.gz;
+  const dir = Math.sign(hit - cover.gz);
+  let best = cover.gz;
+  const span = Math.abs(hit - cover.gz);
+  for (let i = 1; i <= 8; i++) {
+    const z = cover.gz + (dir * span * i) / 8;
+    if (releaseOpening(cover, line, z) > stayOpen + RELEASE_OPEN_SLOP) break;
+    best = z;
+  }
+  if (dir > 0) return Math.min(Math.max(proposedZ, cover.gz), best);
+  return Math.max(Math.min(proposedZ, cover.gz), best);
+}
+
 /** One lateral offset for this deflected flight, in about ±0.28 m. */
 function deflectTrackBias(): number {
   const n = Math.sin(world.lastShoot * 12.9898 + 78.233) * 43758.5453;
@@ -13400,7 +13671,7 @@ function thinkGoalie(s: Skater, dt: number): void {
   if (intercept) {
     s.dive = 0;
     goalieDiveSave.delete(s.id);
-    skateGoalieTo(s, intercept.x, intercept.z, dt);
+    skateGoalieTo(s, intercept.x, limitReleasedCreaseZ(s, intercept.z), dt);
     return;
   }
 
@@ -13543,7 +13814,17 @@ function thinkGoalie(s: Skater, dt: number): void {
     // below is what limits the slide.
     tz = puck.z + puck.vz * ttm;
     if (s.id !== world.userId && shotWasDeflected()) tz += deflectTrackBias();
-    tz = Math.max(-zMax, Math.min(zMax, tz));
+  } else if (dekeOnMe) {
+    tz = puck.z + puck.vz * (home ? 0.08 : 0.06);
+  } else if (attackOnMe && holder) {
+    tz = angleZ(holder.x, holder.z + holder.vz * lead);
+  } else {
+    tz = angleZ(puck.x, puck.z + puck.vz * (home ? 0.08 : 0.06));
+  }
+  tz = Math.max(-zMax, Math.min(zMax, tz));
+  tz = limitReleasedCreaseZ(s, tz);
+
+  if (shotAtMe && !far) {
     // Pre-shot z follow is 10/s home and 14/s away, on a damped trackZ.
     // A released shot uses that follow scaled up. trackVz stays 0 so the
     // slide does not ring, and z still steps. The 6.2 m/s floor keeps a
@@ -13556,14 +13837,7 @@ function thinkGoalie(s: Skater, dt: number): void {
     const capStep = Math.max(-6.2 * dt, Math.min(6.2 * dt, err));
     s.z += Math.abs(capStep) > Math.abs(lerpStep) ? capStep : lerpStep;
     if (s.id !== world.userId) s.z = Math.max(-zMax, Math.min(zMax, s.z));
-  } else if (dekeOnMe) {
-    tz = puck.z + puck.vz * (home ? 0.08 : 0.06);
-  } else if (attackOnMe && holder) {
-    tz = angleZ(holder.x, holder.z + holder.vz * lead);
-  } else {
-    tz = angleZ(puck.x, puck.z + puck.vz * (home ? 0.08 : 0.06));
   }
-  tz = Math.max(-zMax, Math.min(zMax, tz));
 
   if (!shotAtMe) {
     if (dekeOnMe || (wasDeke && !dekeOnMe)) {
@@ -35738,7 +36012,6 @@ function stepCpuDrillWatch(dt: number): void {
     const ai = thinkAi(s, dt);
     if (s.kind === "goalie") {
       refreshCpuBackskate(s);
-      if (s.backskate) lockBackskateYaw(s);
     } else {
       integrateSkater(s, ai.wx, ai.wz, ai.mag, ai.burst, dt);
       squareShotFace(s, dt);
@@ -35777,7 +36050,6 @@ function stepOpenIce(dt: number, act: Actions): void {
     const ai = thinkAi(s, dt);
     if (s.kind === "goalie") {
       refreshCpuBackskate(s);
-      if (s.backskate) lockBackskateYaw(s);
     } else {
       integrateSkater(s, ai.wx, ai.wz, ai.mag, ai.burst, dt);
       squareShotFace(s, dt);
@@ -36351,7 +36623,6 @@ function stepPlay(dt: number, act: Actions): void {
         if (s.kind === "goalie" && s.id !== world.userId) {
           thinkGoalie(s, dt);
           refreshCpuBackskate(s);
-          if (s.backskate) lockBackskateYaw(s);
         }
         continue;
       }
@@ -36866,7 +37137,7 @@ function stepPlay(dt: number, act: Actions): void {
       );
     }
     integrateSkater(user, wx, wz, mag, act.burst && !user.backskate, dt);
-    if (user.kind === "goalie" && user.dive <= 0 && !user.backskate) orientGoalieOut(user, dt);
+    if (user.kind === "goalie" && user.dive <= 0) orientGoalieOut(user, dt);
   }
   keepInBowl(user);
   squareShotFace(user, dt);
@@ -36899,7 +37170,6 @@ function stepPlay(dt: number, act: Actions): void {
     const ai = thinkAi(s, dt);
     if (s.kind === "goalie") {
       refreshCpuBackskate(s);
-      if (s.backskate) lockBackskateYaw(s);
     } else {
       integrateSkater(s, ai.wx, ai.wz, ai.mag, ai.burst, dt);
       squareShotFace(s, dt);
