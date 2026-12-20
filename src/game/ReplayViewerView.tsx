@@ -279,7 +279,7 @@ function ReplayDriver({
     }
 
     const sample = sampleReplay(clip, cursorRef.current);
-    applyReplayPose(sample.players, sample.puck);
+    applyReplayPose(sample.players, sample.puck, sample.simTime);
     world.userId = controlledSkaterIndex(sample, sample.players);
 
     const yDown = gamepadFaceDown("y");
@@ -445,7 +445,7 @@ function ReplayStage({
     const prevUser = world.userId;
     const release = mountFormation(first.adjusted);
     const sample = sampleReplay(frames, cursorRef.current);
-    applyReplayPose(sample.players, sample.puck);
+    applyReplayPose(sample.players, sample.puck, sample.simTime);
     world.userId = controlledSkaterIndex(sample, sample.players);
     mark.current = openReplayMark(sample.puck.x, sample.puck.z);
     setRev((n) => n + 1);

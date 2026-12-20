@@ -850,6 +850,49 @@ function backHitTime(a0: number, z0: number, a1: number, z1: number): number | n
 }
 
 /**
+ * The top shelf is the plane y = GOAL_H inside the tapered outline.
+ * That outline is topOutline, the same curve cageOutlinePoint returns at GOAL_D_TOP.
+ * The goal line itself (a = 0) is the crossbar, not the shelf.
+ */
+function topShelfInside(a: number, z: number): boolean {
+  const back = topBack(z);
+  if (back <= 1e-4) return false;
+  return a > 1e-4 && a <= back + 1e-4;
+}
+
+export type TopShelfHit = { a: number; z: number; t: number };
+
+/**
+ * Upward crossing of the top-shelf plane, clipped to the top outline.
+ * t is the segment parameter, same window cageBaseStrike uses.
+ * A descent onto the roof is not a hit.
+ */
+export function cageTopStrike(
+  a0: number,
+  y0: number,
+  z0: number,
+  a1: number,
+  y1: number,
+  z1: number,
+): TopShelfHit | null {
+  const da = a1 - a0;
+  const dy = y1 - y0;
+  const dz = z1 - z0;
+  let bestT = 2;
+  let best: TopShelfHit | null = null;
+  const take = (t: number) => {
+    if (t < -1e-4 || t > 1 + 1e-4 || t >= bestT) return;
+    const a = a0 + da * t;
+    const z = z0 + dz * t;
+    if (!topShelfInside(a, z)) return;
+    bestT = t;
+    best = { a, z, t };
+  };
+  if (dy > 1e-8) take((GOAL_H - y0) / dy);
+  return best;
+}
+
+/**
  * A puck segment that meets the ice-level cage frame from the outside.
  * Shots that reach the frame through the mouth or from inside the net are ignored.
  * The normal points out of the cage.

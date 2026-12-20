@@ -23,6 +23,7 @@ import {
   glassHeightAt,
   cageDepthAt,
   cageBaseStrike,
+  cageTopStrike,
   GOAL_RED_R,
   GOAL_WHITE_R,
   iceWidthAtX,
@@ -105,7 +106,12 @@ import {
   syncPoseCrossfade,
   type PoseCrossfade,
 } from "./poseOverrides";
-import { goaliePartShapeBounds, goaliePartShapeHits, type GoaliePartShape } from "./goalieParts";
+import {
+  goaliePartShapeBounds,
+  goaliePartShapeHits,
+  goaliePartShapeSweep,
+  type GoaliePartShape,
+} from "./goalieParts";
 
 export type SkaterKind = "winger" | "defense" | "goalie";
 export type FaceoffPhase = "hold" | "lower" | "fake" | "drop" | "live";
@@ -2978,6 +2984,7 @@ export function resetWorld(opts?: { keepScore?: boolean; keepReplay?: boolean })
   if (!opts?.keepScore) beginSimSession();
   periodEndUserPlay = false;
   shelfSettleT = 0;
+  clearMeshPockets();
   puckStillT = 0;
   if (!opts?.keepScore) disarmCpuKitCycle();
   world.poseHold = false;
@@ -13441,6 +13448,9 @@ type ReleaseCover = {
   vz: number;
   gx: number;
   gz: number;
+  /** Sign of the release z. 0 when the puck is inside the center deadzone. */
+  side: -1 | 0 | 1;
+  at: number;
 };
 
 const goalieReleaseCover = new Map<number, ReleaseCover>();
@@ -13451,6 +13461,12 @@ const RELEASE_COVER_TURN = 0.7;
 /** Shot-track step cap. A crossing this slide cannot meet is not an intercept. */
 const RELEASE_COVER_SLIDE = 6.2;
 const RELEASE_OPEN_SLOP = 0.03;
+/** |pz| inside this does not pick a side. */
+const RELEASE_SIDE_DEAD = 0.35;
+/** A rejected crease target may step this far toward the release side. */
+const RELEASE_SIDE_BIAS = 0.3;
+/** Named save pose waits this long after the latch. Five frames at 60 Hz. */
+const RELEASE_POSE_READ = 5 / 60;
 
 function clearReleaseFlight(s: Skater): boolean {
   const puck = world.puck;
@@ -13482,6 +13498,8 @@ function syncReleaseCover(s: Skater): ReleaseCover | null {
   if (!goalieReleaseCover.has(s.id)) {
     if (!clearReleaseFlight(s)) return null;
     const puck = world.puck;
+    const side: -1 | 0 | 1 =
+      Math.abs(puck.z) < RELEASE_SIDE_DEAD ? 0 : puck.z > 0 ? 1 : -1;
     goalieReleaseCover.set(s.id, {
       px: puck.x,
       pz: puck.z,
@@ -13489,9 +13507,18 @@ function syncReleaseCover(s: Skater): ReleaseCover | null {
       vz: puck.vz,
       gx: s.x,
       gz: s.z,
+      side,
+      at: world.time,
     });
   }
   return goalieReleaseCover.get(s.id) ?? null;
+}
+
+/** Pose read. Hold is the five frames after the latch. Side is the release z. */
+export function goalieReleaseRead(s: Skater): { hold: boolean; side: -1 | 0 | 1 } | null {
+  const cover = goalieReleaseCover.get(s.id);
+  if (!cover) return null;
+  return { hold: world.time - cover.at < RELEASE_POSE_READ, side: cover.side };
 }
 
 /**
@@ -13554,9 +13581,24 @@ function pastIntercept(z: number, base: number, hit: number): boolean {
 }
 
 /**
+ * A rejected proposal steps at most 0.30 m from the baseline toward the release
+ * side. The opening walk can shorten that step. It does not follow the ray.
+ */
+function releaseSideTarget(cover: ReleaseCover, line: number, stayOpen: number): number {
+  if (cover.side === 0) return cover.gz;
+  let best = cover.gz;
+  for (let i = 1; i <= 6; i++) {
+    const z = cover.gz + cover.side * RELEASE_SIDE_BIAS * (i / 6);
+    if (releaseOpening(cover, line, z) > stayOpen + RELEASE_OPEN_SLOP) break;
+    best = z;
+  }
+  return best;
+}
+
+/**
  * Keep a proposed crease z only when it moves toward a reachable point on the
  * stored ray and the mouth it leaves open is no larger than staying put.
- * Anything else aims back at the baseline. The caller still integrates.
+ * A rejected proposal takes the release-side step. The caller still integrates.
  */
 function limitReleasedCreaseZ(s: Skater, proposedZ: number): number {
   const cover = syncReleaseCover(s);
@@ -13571,17 +13613,7 @@ function limitReleasedCreaseZ(s: Skater, proposedZ: number): number {
     !pastIntercept(proposedZ, cover.gz, hit) &&
     releaseOpening(cover, line, proposedZ) <= stayOpen + RELEASE_OPEN_SLOP;
   if (keeps) return proposedZ;
-  if (hit === null || !closerToIntercept(proposedZ, cover.gz, hit)) return cover.gz;
-  const dir = Math.sign(hit - cover.gz);
-  let best = cover.gz;
-  const span = Math.abs(hit - cover.gz);
-  for (let i = 1; i <= 8; i++) {
-    const z = cover.gz + (dir * span * i) / 8;
-    if (releaseOpening(cover, line, z) > stayOpen + RELEASE_OPEN_SLOP) break;
-    best = z;
-  }
-  if (dir > 0) return Math.min(Math.max(proposedZ, cover.gz), best);
-  return Math.max(Math.min(proposedZ, cover.gz), best);
+  return releaseSideTarget(cover, line, stayOpen);
 }
 
 /** One lateral offset for this deflected flight, in about ±0.28 m. */
@@ -13656,6 +13688,10 @@ function thinkGoalie(s: Skater, dt: number): void {
     keepInBowl(s);
     return;
   }
+
+  // Latch before iron, the intercept, and the crease slide so a path that
+  // returns early still records the release side for the pose read.
+  syncReleaseCover(s);
 
   if (sealIronThreat(s, dt)) return;
 
@@ -24394,6 +24430,197 @@ function shellCrossing(prev: CageZone, next: CageZone): boolean {
   return false;
 }
 
+/** How long a net pocket eases back to the rest mesh. */
+export const MESH_POCKET_S = 0.48;
+/** Peak vertex travel at the contact, before strength and ease. */
+export const MESH_POCKET_DEPTH = 0.16;
+/** Smooth falloff radius of that pocket. */
+export const MESH_POCKET_RADIUS = 0.68;
+
+export type MeshPocket = {
+  side: 1 | -1;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  strength: number;
+  born: number;
+  dur: number;
+};
+
+/** Contact written onto a replay frame. Older files omit it. */
+export type MeshContactSnap = {
+  side: 1 | -1;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  strength: number;
+  born: number;
+};
+
+const meshPockets = new Map<number, MeshPocket>();
+/** One velocity response per cage step. The position guard can still run. */
+let meshContactUsed = false;
+/** Latest world-puck contact, copied onto snaps until it eases out. */
+let recordedMesh: MeshContactSnap | null = null;
+
+export function meshPocketEase(age: number, dur = MESH_POCKET_S): number {
+  if (!(age > 0)) return 1;
+  if (age >= dur) return 0;
+  const left = 1 - age / dur;
+  return left * left;
+}
+
+export function meshPocketWeight(dist: number, radius = MESH_POCKET_RADIUS): number {
+  if (!(dist < radius)) return 0;
+  const u = 1 - dist / radius;
+  return u * u * (3 - 2 * u);
+}
+
+export function meshPocketFor(side: 1 | -1): MeshPocket | null {
+  const pocket = meshPockets.get(side);
+  if (!pocket) return null;
+  if (world.time - pocket.born >= pocket.dur) return null;
+  return pocket;
+}
+
+function clearMeshPockets(): void {
+  meshPockets.clear();
+  meshContactUsed = false;
+  recordedMesh = null;
+}
+
+function cloneMeshContact(contact: MeshContactSnap): MeshContactSnap {
+  return {
+    side: contact.side,
+    x: contact.x,
+    y: contact.y,
+    z: contact.z,
+    nx: contact.nx,
+    ny: contact.ny,
+    nz: contact.nz,
+    strength: contact.strength,
+    born: contact.born,
+  };
+}
+
+/** Contact the next replay snap should carry. Absent once the pocket has eased out. */
+export function replayMeshContact(): MeshContactSnap | null {
+  if (!recordedMesh) return null;
+  if (world.time - recordedMesh.born >= MESH_POCKET_S) {
+    recordedMesh = null;
+    return null;
+  }
+  return cloneMeshContact(recordedMesh);
+}
+
+/**
+ * Playback puts a saved contact back into the pocket displaceNet reads.
+ * `at` is the frame's sim time, so the ease matches the recording.
+ * A missing contact clears the pocket and the mesh stays at rest.
+ */
+export function restoreReplayMesh(contact: MeshContactSnap | null, at?: number): void {
+  recordedMesh = null;
+  meshPockets.clear();
+  if (!contact) return;
+  const now = at !== undefined && Number.isFinite(at) ? at : contact.born;
+  const age = now - contact.born;
+  meshPockets.set(contact.side, {
+    side: contact.side,
+    x: contact.x,
+    y: contact.y,
+    z: contact.z,
+    nx: contact.nx,
+    ny: contact.ny,
+    nz: contact.nz,
+    strength: contact.strength,
+    dur: MESH_POCKET_S,
+    born: world.time - age,
+  });
+}
+
+/** Same vertex shift the white net applies. Local cage coordinates. */
+export function netPocketShift(
+  localX: number,
+  localY: number,
+  localZ: number,
+  side: 1 | -1,
+): { x: number; y: number; z: number } {
+  const pocket = meshPocketFor(side);
+  if (!pocket) return { x: localX, y: localY, z: localZ };
+  const ease = meshPocketEase(world.time - pocket.born, pocket.dur);
+  const depth = MESH_POCKET_DEPTH * pocket.strength * ease;
+  const mouth = side * GOAL_LINE_X;
+  const dx = localX - (pocket.x - mouth);
+  const dy = localY - pocket.y;
+  const dz = localZ - pocket.z;
+  const push = depth * meshPocketWeight(Math.hypot(dx, dy, dz));
+  return {
+    x: localX + pocket.nx * push,
+    y: localY + pocket.ny * push,
+    z: localZ + pocket.nz * push,
+  };
+}
+
+/**
+ * Confirmed inside-to-mesh contact. The caller has already kept the puck
+ * on the legal side of the twine. This absorbs the into-mesh speed and
+ * arms the pocket the white mesh draws.
+ */
+function noteMeshContact(
+  puck: Puck,
+  side: 1 | -1,
+  x: number,
+  y: number,
+  z: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  soft: boolean,
+): void {
+  if (meshContactUsed) return;
+  meshContactUsed = true;
+  const nlen = Math.hypot(nx, ny, nz) || 1;
+  nx /= nlen;
+  ny /= nlen;
+  nz /= nlen;
+  const vn = puck.vx * nx + puck.vy * ny + puck.vz * nz;
+  const into = Math.max(0, vn);
+  const speed = Math.hypot(puck.vx, puck.vy, puck.vz);
+  const strength = Math.min(1, Math.max(0.4, (into > 0.15 ? into : speed * 0.45) / 9));
+  meshPockets.set(side, {
+    side,
+    x,
+    y,
+    z,
+    nx,
+    ny,
+    nz,
+    strength,
+    born: world.time,
+    dur: MESH_POCKET_S,
+  });
+  if (puck === world.puck) {
+    recordedMesh = { side, x, y, z, nx, ny, nz, strength, born: world.time };
+  }
+  const e = soft ? 0.08 : 0.32;
+  // Shelf normal is +Y, so this is vy = min(0, -e*vy). Sides reflect the outward component.
+  if (ny > 0.85) puck.vy = Math.min(0, -e * puck.vy);
+  else if (vn > 1e-6) {
+    const pull = (1 + e) * vn;
+    puck.vx -= pull * nx;
+    puck.vy -= pull * ny;
+    puck.vz -= pull * nz;
+  }
+  puck.vx *= 0.9;
+  puck.vz *= 0.9;
+}
+
 function shellOutward(along: number, z: number, y: number): { na: number; nz: number } {
   const hw = GOAL_W / 2;
   const yS = Math.max(0, Math.min(y, GOAL_H));
@@ -24440,14 +24667,18 @@ function holdOffShell(
   const hw = GOAL_W / 2;
   const along0 = (x - mouth) * side;
   if (roof) {
-    // Inside and still at the bar: do not pin y. Upward speed drops off so gravity can finish.
+    // Inside and still at the bar: do not pin y. The contact kills the rise.
     if (fromInside && puckFullyInNet(x, y, z) && atCrossbarOrAbove(y)) {
-      if (puck.vy > 0) puck.vy = 0;
+      noteMeshContact(puck, side, x, Math.min(y, GOAL_H), z, 0, 1, 0, soft);
       return;
     }
     puck.y = fromInside ? GOAL_H - 0.05 : Math.max(puck.y, GOAL_H + 0.06);
+    if (fromInside) {
+      noteMeshContact(puck, side, x, GOAL_H, z, 0, 1, 0, soft);
+      return;
+    }
     const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
-    const vy = fromInside ? Math.min(0, puck.vy) : Math.max(0, puck.vy);
+    const vy = Math.max(0, puck.vy);
     writeRebound(puck, puck.vx * 0.45, vy, puck.vz * 0.45, soft ? cap * 0.08 : cap * 0.35);
     return;
   }
@@ -24475,29 +24706,27 @@ function holdOffShell(
   if (!inside && y > PUCK_Y && y < GOAL_H) puck.y = y;
   const nx = side * n.na;
   const nz = n.nz;
+  if (fromInside) {
+    noteMeshContact(puck, side, x, y, z, nx, 0, nz, soft);
+    // The sample push can still leave the center past the twine, especially
+    // once z is brought back inside the posts. Seat it on the shell.
+    const skin = 0.03;
+    let zz = puck.z;
+    if (Math.abs(zz) > hw - skin) zz = Math.sign(zz || 1) * (hw - skin);
+    const yContact = Math.max(0, Math.min(y, GOAL_H));
+    const limit = shellAlongLimit(zz, yContact);
+    const alongNow = (puck.x - mouth) * side;
+    if (limit > skin && alongNow > limit) {
+      puck.x = mouth + side * (limit - skin);
+      puck.z = zz;
+    }
+    return;
+  }
   const cap = Math.hypot(puck.vx, puck.vy, puck.vz);
   const vn = puck.vx * nx + puck.vz * nz;
   let vx = puck.vx;
   let vz = puck.vz;
-  if (fromInside) {
-    if (vn > 0) {
-      vx -= 1.22 * vn * nx;
-      vz -= 1.22 * vn * nz;
-    }
-    if (inside) {
-      puck.vx = vx;
-      puck.vz = vz;
-      return;
-    }
-    const absorb = meshAbsorbShot || (!soft && shotAtThisNet(side));
-    writeRebound(
-      puck,
-      vx,
-      Math.min(puck.vy, 0) * 0.3,
-      vz,
-      soft ? cap * 0.08 : absorb ? cap * 0.25 : cap * 0.45,
-    );
-  } else if (vn < 0) {
+  if (vn < 0) {
     vx -= 1.22 * vn * nx;
     vz -= 1.22 * vn * nz;
     if (n.na > 0.45 && vx * side < 0) vx -= vx * side * side;
@@ -24697,6 +24926,46 @@ function sealCageShell(
 }
 
 /**
+ * Hard ceiling on the top-shelf mesh. The segment is the puck center before
+ * this step to the center after iron and the shell seal. An upward crossing
+ * inside the top outline stops on the plane. A roof landing does not.
+ */
+function sealTopShelf(
+  puck: Puck,
+  prevX: number,
+  prevY: number,
+  prevZ: number,
+  soft: boolean,
+): void {
+  let bestT = 2;
+  let bestSide: 1 | -1 = 1;
+  let bestA = 0;
+  let bestZ = 0;
+  for (const side of [1, -1] as const) {
+    const mouth = side * GOAL_LINE_X;
+    const hit = cageTopStrike(
+      (prevX - mouth) * side,
+      prevY,
+      prevZ,
+      (puck.x - mouth) * side,
+      puck.y,
+      puck.z,
+    );
+    if (!hit || hit.t >= bestT) continue;
+    bestT = hit.t;
+    bestSide = side;
+    bestA = hit.a;
+    bestZ = hit.z;
+  }
+  if (bestT > 1) return;
+  const mouth = bestSide * GOAL_LINE_X;
+  puck.x = mouth + bestSide * bestA;
+  puck.y = GOAL_H - 0.01;
+  puck.z = bestZ;
+  noteMeshContact(puck, bestSide, puck.x, GOAL_H, puck.z, 0, 1, 0, soft);
+}
+
+/**
  * Iron cylinder. n points from the axis out to the contact.
  * Approaching velocity reflects as v - (1+e) (v·n) n. e is the ice bounce
  * (0.32, or 0.08 while a drill score is still soft). Drag stays on the step.
@@ -24751,6 +25020,7 @@ function reflectCylinder(
 }
 
 function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number): void {
+  meshContactUsed = false;
   const hw = GOAL_W / 2;
   const pr = 0.11;
   const soft = drillScoreSoft(puck);
@@ -24833,6 +25103,7 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
         cz = zPost + nz * pr;
       }
       reflectCylinder(puck, side, cx, yContact, cz, nx, 0, nz, soft ? 0.08 : 0.32, shotHere);
+      sealTopShelf(puck, prevX, prevY, prevZ, soft);
       return;
     }
 
@@ -24924,6 +25195,7 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
           soft ? 0.08 : 0.32,
           !world.whistle && shotAtThisNet(side),
         );
+        sealTopShelf(puck, prevX, prevY, prevZ, soft);
         return;
       } else if (
         !soft &&
@@ -24978,6 +25250,7 @@ function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: number)
       }
     }
   }
+  sealTopShelf(puck, prevX, prevY, prevZ, soft);
   if (soft) clampDrillScoreSpeed(puck);
 }
 
@@ -26215,6 +26488,12 @@ function puckClearsFlatDive(s: Skater, y: number): boolean {
   return flatDiveSkater(s) && (y > DIVE_VOLUME_MAX_Y || y < PUCK_BODY_MIN_Y);
 }
 
+/** Far, slow pucks stay on the point test. A nearby puck or a shot over 10 m/s sweeps. */
+function goaliePuckNeedsSweep(g: Skater, puck: Puck): boolean {
+  if (Math.hypot(puck.vx, puck.vy, puck.vz) > 10) return true;
+  return Math.hypot(puck.x - g.x, puck.z - g.z) <= 3;
+}
+
 /** Top of the body volume the puck tests select for this skater right now. */
 function puckVolumeMaxY(s: Skater): number {
   if (flatDiveSkater(s)) return DIVE_VOLUME_MAX_Y;
@@ -26222,13 +26501,35 @@ function puckVolumeMaxY(s: Skater): number {
   return GOAL_H - GOALIE_TORSO_TOP_INSET;
 }
 
-function equipmentHits(g: Skater, x: number, y: number, z: number): boolean {
+function equipmentHits(
+  g: Skater,
+  x: number,
+  y: number,
+  z: number,
+  sweepDt?: number,
+): boolean {
   const end = goalieOwnEnd(g);
   const creaseDepth = Math.abs(g.x - end * GOAL_LINE_X);
   const xTol = Math.max(0.62, creaseDepth + 0.18);
   if (Math.abs(x - g.x) > xTol) return false;
   const shapes = g.goaliePartShapes;
-  if (shapes && shapes.length > 0) return goaliePartShapeHits(shapes, x, y, z);
+  if (shapes && shapes.length > 0) {
+    // The end of the step is the puck's current point. Sweep back one velocity
+    // step so a fast puck cannot skip the pads between samples.
+    if (sweepDt !== undefined && goaliePuckNeedsSweep(g, world.puck)) {
+      const puck = world.puck;
+      return goaliePartShapeSweep(
+        shapes,
+        x - puck.vx * sweepDt,
+        y - puck.vy * sweepDt,
+        z - puck.vz * sweepDt,
+        x,
+        y,
+        z,
+      );
+    }
+    return goaliePartShapeHits(shapes, x, y, z);
+  }
   if (
     Math.abs(x - g.x) < GOALIE_TORSO_HALF_X &&
     Math.abs(z - g.z) < GOALIE_TORSO_HALF_Z &&
@@ -26307,7 +26608,13 @@ function cpuSaveMiss(g: Skater, y: number, z: number): boolean {
   return simRand() < miss;
 }
 
-function tryGoalieSweep(puck: Puck, prevX: number, prevZ: number, prevY: number): boolean {
+function tryGoalieSweep(
+  puck: Puck,
+  prevX: number,
+  prevZ: number,
+  prevY: number,
+  dt: number,
+): boolean {
   if (periodEndLive()) return false;
   if (goalieBankLive && world.goalieShot === "score") return false;
   if (puck.owner !== null || world.whistle === "goal") return false;
@@ -26326,7 +26633,8 @@ function tryGoalieSweep(puck: Puck, prevX: number, prevZ: number, prevY: number)
       const inEquipment = Math.abs(x - g.x) <= 0.62;
       const gloveHit = inEquipment && onGloveSave(g, y, z) && !onStick;
       const onBlocker = inEquipment && !onStick && !gloveHit && blockerShotSave(g, y, z);
-      if (!onStick && !onBlocker && !equipmentHits(g, x, y, z)) continue;
+      if (!onStick && !onBlocker && !equipmentHits(g, x, y, z, i === n ? dt : undefined))
+        continue;
       if (deflectSaveWhiff()) continue;
       if (goalieKeepsIcePass(g, y)) {
         seatPuckOnContact(puck, x, y, z);
@@ -29493,7 +29801,7 @@ function stepPuck(dt: number): void {
   lineCrossY = shotY;
   lineCrossZ = shotZ;
   lineSaveSide = 0;
-  if (!shotBlocked && tryGoalieSweep(puck, prevX, prevZ, prevY)) return;
+  if (!shotBlocked && tryGoalieSweep(puck, prevX, prevZ, prevY, dt)) return;
   if (!shotBlocked && trySave(puck, prevX, prevZ, prevY)) return;
   if (tickScrimmage(prevX, prevY, prevZ, puck.x, puck.y, puck.z)) return;
 
@@ -30254,6 +30562,8 @@ type ReplaySnap = {
     owner: number | null;
     /** Last board or post hit. Null until one lands. Playback does not restore it. */
     lastBounceAt?: number | null;
+    /** Inside-mesh contact still showing. Older snaps omit it. */
+    mesh?: MeshContactSnap;
   };
   userId: number;
   bodies: ReplayBody[];
@@ -31486,6 +31796,7 @@ function recordReplay(force = false): void {
   }
   const ceremony = world.faceoff && world.faceoffPhase !== "hold";
   const collisions = takeFrameCollisions();
+  const mesh = replayMeshContact();
   replayBuf[replayW] = {
     puck: {
       x: world.puck.x,
@@ -31496,6 +31807,7 @@ function recordReplay(force = false): void {
       vy: world.puck.vy,
       owner: world.puck.owner,
       lastBounceAt,
+      ...(mesh ? { mesh } : {}),
     },
     userId: world.userId,
     bodies: world.skaters.map((s, i) => snapBody(s, i)),
@@ -31600,6 +31912,7 @@ function applyReplaySnap(snap: ReplaySnap): void {
   p.vz = snap.puck.vz;
   p.vy = snap.puck.vy;
   p.owner = snap.puck.owner;
+  restoreReplayMesh(snap.puck.mesh ?? null, snap.simTime);
   world.userId = snap.userId;
   replayRagePose.clear();
   ensureReplayRoster(snap.bodies);
@@ -31889,6 +32202,8 @@ export type ReplayFormationSide = {
     vz?: number;
     /** Last board or post hit. Null until one lands. Older files omit it. */
     lastBounceAt?: number | null;
+    /** Inside-mesh contact. Older files omit it. */
+    mesh?: MeshContactSnap;
   };
   players: {
     index: number;
@@ -31999,6 +32314,7 @@ function formationSide(snap: ReplaySnap): ReplayFormationSide {
       ...(vy !== undefined ? { vy } : {}),
       ...(vz !== undefined ? { vz } : {}),
       ...(snap.puck.lastBounceAt !== undefined ? { lastBounceAt: snap.puck.lastBounceAt } : {}),
+      ...(snap.puck.mesh ? { mesh: cloneMeshContact(snap.puck.mesh) } : {}),
     },
     players: snap.bodies.map((b, index) => {
       const roster = recordedRoster(b, index);

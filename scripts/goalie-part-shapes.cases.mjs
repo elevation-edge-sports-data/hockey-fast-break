@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as THREE from "three";
-import { goaliePartShapeBounds, goaliePartShapeHits } from "../src/game/goalieParts.ts";
+import {
+  goaliePartShapeBounds,
+  goaliePartShapeHits,
+  goaliePartShapeSweep,
+} from "../src/game/goalieParts.ts";
 
 function worldMatrix(obj) {
   return Array.from(obj.matrixWorld.elements);
@@ -269,4 +273,46 @@ test("blocker and shin pad unions match the pad meshes", () => {
   assert.ok(Math.abs(shin.hy - 0.28396) < 1e-4);
   assert.ok(Math.abs(shin.hz - 0.018) < 1e-4);
   assert.ok(Math.abs(shin.cz - 0.026) < 1e-4);
+});
+
+test("sweep hits a posed prism the endpoints miss", () => {
+  const part = new THREE.Group();
+  part.position.set(4, 0.8, -2);
+  part.rotation.set(0.15, 0.7, -0.25);
+  part.updateWorldMatrix(true, true);
+  const ends = (axis) => {
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    a[axis] = -0.2;
+    b[axis] = 0.2;
+    part.localToWorld(a);
+    part.localToWorld(b);
+    return [a, b];
+  };
+  const box = boxShape(part, { cx: 0, cy: 0, cz: 0, hx: 0.05, hy: 0.08, hz: 0.08 });
+  const [boxA, boxB] = ends("x");
+  assert.ok(Math.abs(boxA.distanceTo(boxB) - 0.4) < 1e-6);
+  assert.equal(goaliePartShapeHits([box], boxB.x, boxB.y, boxB.z), false);
+  assert.equal(goaliePartShapeHits([box], boxA.x, boxA.y, boxA.z), false);
+  assert.equal(
+    goaliePartShapeSweep([box], boxA.x, boxA.y, boxA.z, boxB.x, boxB.y, boxB.z),
+    true,
+  );
+
+  const cylinder = {
+    kind: "cylinder",
+    m: worldMatrix(part),
+    cy: 0,
+    hy: 0.05,
+    r0: 0.02,
+    r1: 0.02,
+  };
+  const [cylA, cylB] = ends("y");
+  assert.ok(Math.abs(cylA.distanceTo(cylB) - 0.4) < 1e-6);
+  assert.equal(goaliePartShapeHits([cylinder], cylB.x, cylB.y, cylB.z), false);
+  assert.equal(goaliePartShapeHits([cylinder], cylA.x, cylA.y, cylA.z), false);
+  assert.equal(
+    goaliePartShapeSweep([cylinder], cylA.x, cylA.y, cylA.z, cylB.x, cylB.y, cylB.z),
+    true,
+  );
 });

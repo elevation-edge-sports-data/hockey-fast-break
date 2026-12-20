@@ -21,6 +21,7 @@ import {
   mountedFormationPose,
   shotFollowTime,
   ironDefensePose,
+  goalieReleaseRead,
   setGoaliePoseLockHook,
   setReplayPoseSample,
   shotMeetSample,
@@ -175,6 +176,43 @@ export function inferNamedPose(s: Skater, index: number): string | null {
   return inferNamedPoseLive(s, index);
 }
 
+/** Last crease stance sampled for this goalie. The release read returns it. */
+const goalieCreaseStance = new Map<number, string>();
+
+function rememberCreaseStance(id: number, pose: string): string {
+  goalieCreaseStance.set(id, pose);
+  return pose;
+}
+
+/**
+ * Height stays with the iron or top-corner request. The hand follows the
+ * release side. blockerDir matches pickIronPose: attack +X is +1.
+ * side −1 on that goalie is the glove.
+ */
+function releaseHandPose(
+  s: Skater,
+  iron: string | null,
+  corner: "blocker" | "glove" | null,
+  side: -1 | 0 | 1,
+): string | null {
+  if (!iron && !corner) return null;
+  if (side === 0 || iron === "goalieUpright") {
+    if (iron) return iron;
+    if (corner === "blocker") return "goalieBlockerSave";
+    if (corner === "glove") return "goalieGloveSave";
+    return null;
+  }
+  const blockerDir = attackDir(s.side) > 0 ? 1 : -1;
+  const blocker = side * blockerDir > 0;
+  if (iron === "goalieUprightGlove" || iron === "goalieUprightBlocker") {
+    return blocker ? "goalieUprightBlocker" : "goalieUprightGlove";
+  }
+  if (iron === "goalieGloveSave" || iron === "goalieBlockerSave" || corner) {
+    return blocker ? "goalieBlockerSave" : "goalieGloveSave";
+  }
+  return iron;
+}
+
 function inferNamedPoseLive(s: Skater, index: number): string | null {
   const goalie = s.kind === "goalie";
   if (brawlLive(s.id)) return "fight";
@@ -262,11 +300,18 @@ function inferNamedPoseLive(s: Skater, index: number): string | null {
   if (goalie && !tumbling(s) && s.celebrate <= 0.05 && s.dive <= 0.04) {
     const manual = goalieHandSavePose(s);
     if (manual) return manual;
-    const iron = ironDefensePose(s);
-    if (iron) return iron;
-    const hand = shotTopCornerHand(s);
-    if (hand === "blocker") return "goalieBlockerSave";
-    if (hand === "glove") return "goalieGloveSave";
+    const release = goalieReleaseRead(s);
+    if (release?.hold) {
+      const prev = goalieCreaseStance.get(s.id);
+      if (prev) return prev;
+    }
+    const handed = releaseHandPose(
+      s,
+      ironDefensePose(s),
+      shotTopCornerHand(s),
+      release?.side ?? 0,
+    );
+    if (handed) return rememberCreaseStance(s.id, handed);
     const behind = behindNetPose(s);
     if (behind) return behind;
     const dive = desperateDivePose(s);
@@ -277,18 +322,18 @@ function inferNamedPoseLive(s: Skater, index: number): string | null {
     const meet = shotMeetSample(s);
     if (meet) {
       const vol = standingVolume(meet.y, meet.dz);
-      if (vol === "upright") return "goalieUpright";
-      if (vol === "perimeter") return "goaliePerimeter";
-      if (vol === "mid") return "goalieMid";
+      if (vol === "upright") return rememberCreaseStance(s.id, "goalieUpright");
+      if (vol === "perimeter") return rememberCreaseStance(s.id, "goaliePerimeter");
+      if (vol === "mid") return rememberCreaseStance(s.id, "goalieMid");
     }
     // Cover between 0.08 and 0.35 used to miss every named stance. The mesh
     // then splayed both pads and kinked the goalie blade. That is not a saved pose.
-    if (s.coverPose > 0.08 || goalieButterflyPose(s)) return "goalieCover";
+    if (s.coverPose > 0.08 || goalieButterflyPose(s)) return rememberCreaseStance(s.id, "goalieCover");
     const zone = goalieZKind(s);
-    if (zone === "butterfly") return "goalieButterfly";
-    if (zone === "upright") return "goalieUpright";
-    if (zone === "perimeter") return "goaliePerimeter";
-    if (zone === "mid") return "goalieMid";
+    if (zone === "butterfly") return rememberCreaseStance(s.id, "goalieButterfly");
+    if (zone === "upright") return rememberCreaseStance(s.id, "goalieUpright");
+    if (zone === "perimeter") return rememberCreaseStance(s.id, "goaliePerimeter");
+    if (zone === "mid") return rememberCreaseStance(s.id, "goalieMid");
   }
   // Stance misses stay upright. Earlier goalie poses already returned.
   if (goalie) return "goalieUpright";

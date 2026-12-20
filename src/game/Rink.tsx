@@ -51,7 +51,16 @@ import { roundedRectShape, rinkPerimeter } from "./rinkGeom";
 import { kitById } from "./uniforms";
 import { clampCenterIceLogoZoom, useGame, type DrillTargets } from "./store";
 import { flushIceWear, iceWearTexture } from "./iceWear";
-import { defendDir, drillFade, drillGrid, drillTargetList, targetBoard, world } from "./sim";
+import {
+  defendDir,
+  drillFade,
+  drillGrid,
+  drillTargetList,
+  meshPocketFor,
+  netPocketShift,
+  targetBoard,
+  world,
+} from "./sim";
 
 function extrudeRing(outerInset: number, innerInset: number, depth: number) {
   const outer = roundedRectShape(RINK_L, RINK_W, CORNER_R, outerInset);
@@ -844,9 +853,48 @@ function goalMesh(dir: 1 | -1) {
   return { shell, top, baseTube, topTube, cap0, cap1 };
 }
 
+function restPositions(geo: THREE.BufferGeometry): Float32Array {
+  return new Float32Array(geo.getAttribute("position").array);
+}
+
+/** Pocket the white net around a mesh contact, then ease those vertices home. */
+function displaceNet(
+  geo: THREE.BufferGeometry,
+  rest: Float32Array,
+  side: 1 | -1,
+  dirty: { current: boolean },
+): void {
+  const pos = geo.getAttribute("position");
+  const arr = pos.array as Float32Array;
+  const pocket = meshPocketFor(side);
+  if (!pocket) {
+    if (!dirty.current) return;
+    arr.set(rest);
+    pos.needsUpdate = true;
+    dirty.current = false;
+    return;
+  }
+  for (let i = 0; i < rest.length; i += 3) {
+    const shifted = netPocketShift(rest[i]!, rest[i + 1]!, rest[i + 2]!, side);
+    arr[i] = shifted.x;
+    arr[i + 1] = shifted.y;
+    arr[i + 2] = shifted.z;
+  }
+  pos.needsUpdate = true;
+  dirty.current = true;
+}
+
 function Goal({ side }: { side: 1 | -1 }) {
   const netTex = useMemo(() => createNetTexture(), []);
   const meshGeo = useMemo(() => goalMesh(side), [side]);
+  const shellRest = useMemo(() => restPositions(meshGeo.shell), [meshGeo]);
+  const topRest = useMemo(() => restPositions(meshGeo.top), [meshGeo]);
+  const shellDirty = useRef(false);
+  const topDirty = useRef(false);
+  useFrame(() => {
+    displaceNet(meshGeo.shell, shellRest, side, shellDirty);
+    displaceNet(meshGeo.top, topRest, side, topDirty);
+  });
   useLayoutEffect(
     () => () => {
       netTex.dispose();

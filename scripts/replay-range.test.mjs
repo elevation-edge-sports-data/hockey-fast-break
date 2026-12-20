@@ -99,7 +99,7 @@ function shownFrame() {
 
 const PUCK_BASE = ["owner", "x", "y", "z"];
 const PUCK_SPEED = ["vx", "vy", "vz"];
-const PUCK_EXTRA = ["lastBounceAt"];
+const PUCK_EXTRA = ["lastBounceAt", "mesh"];
 const PLAYER_BASE = ["hitbox", "id", "index", "kind", "number", "side", "x", "yaw", "z"];
 const PLAYER_EXTRA = [
   "goalieDecision",

@@ -4,9 +4,11 @@ import { prepareCrossfadeRestore, restoreCrossfade, type PoseCrossfade } from ".
 import { GOAL_LINE_X, RINK_L } from "./rink";
 import {
   setMountedFormationPoses,
+  restoreReplayMesh,
   strideFromTravel,
   world,
   type GoalieDecisionSnap,
+  type MeshContactSnap,
   type GoalieZKind,
   type ReplayCamBasis,
   type ReplayCamSample,
@@ -51,6 +53,8 @@ export type FormationSide = {
     vx?: number;
     vy?: number;
     vz?: number;
+    /** Inside-mesh contact. Older files omit it and the net stays at rest. */
+    mesh?: MeshContactSnap;
   };
   players: FormationPlayer[];
 };
@@ -289,6 +293,7 @@ function asSide(v: unknown): FormationSide | null {
   const vx = optionalVelocity(p.vx);
   const vy = optionalVelocity(p.vy);
   const vz = optionalVelocity(p.vz);
+  const mesh = asMesh(p.mesh);
   const players: FormationPlayer[] = [];
   for (const row of s.players) {
     const player = asPlayer(row);
@@ -304,9 +309,38 @@ function asSide(v: unknown): FormationSide | null {
       ...(vx !== undefined ? { vx } : {}),
       ...(vy !== undefined ? { vy } : {}),
       ...(vz !== undefined ? { vz } : {}),
+      ...(mesh ? { mesh } : {}),
     },
     players,
   };
+}
+
+function asMesh(v: unknown): MeshContactSnap | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const m = v as Record<string, unknown>;
+  const x = num(m.x);
+  const y = num(m.y);
+  const z = num(m.z);
+  const nx = num(m.nx);
+  const ny = num(m.ny);
+  const nz = num(m.nz);
+  const strength = num(m.strength);
+  const born = num(m.born);
+  const side = m.side === 1 || m.side === -1 ? m.side : null;
+  if (
+    x === null ||
+    y === null ||
+    z === null ||
+    nx === null ||
+    ny === null ||
+    nz === null ||
+    strength === null ||
+    born === null ||
+    side === null
+  ) {
+    return undefined;
+  }
+  return { side, x, y, z, nx, ny, nz, strength, born };
 }
 
 function camPoint(v: unknown): { x: number; y: number; z: number } | null {
@@ -1186,6 +1220,8 @@ export type ReplaySample = {
   puck: FormationSide["puck"];
   userId?: number;
   controlledId?: number;
+  /** world.time of the frame under the playhead. Older files omit it. */
+  simTime?: number;
 };
 
 /** Linear positions between two adjusted frames. `cursor` is a frame index, and it may sit between frames. */
@@ -1242,9 +1278,11 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
       ...(puckVx !== undefined ? { vx: puckVx } : {}),
       ...(puckVy !== undefined ? { vy: puckVy } : {}),
       ...(puckVz !== undefined ? { vz: puckVz } : {}),
+      ...(ap.mesh ? { mesh: { ...ap.mesh } } : {}),
     },
     ...(a.userId !== undefined ? { userId: a.userId } : {}),
     ...(a.controlledId !== undefined ? { controlledId: a.controlledId } : {}),
+    ...(a.simTime !== undefined ? { simTime: a.simTime } : {}),
   };
 }
 
@@ -1303,6 +1341,7 @@ export function applyReplayPose(
   world.puck.vz = 0;
   world.puck.vy = 0;
   world.puck.owner = puck.owner;
+  restoreReplayMesh(puck.mesh ?? null, recordedAt);
   setMountedFormationPoses(players);
   prepareCrossfadeRestore();
   for (const player of players) {

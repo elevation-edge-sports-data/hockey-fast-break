@@ -44,8 +44,10 @@ const sim = await server.ssrLoadModule("/src/game/sim.ts");
 const store = await server.ssrLoadModule("/src/game/store.ts");
 const input = await server.ssrLoadModule("/src/game/input.ts");
 const rink = await server.ssrLoadModule("/src/game/rink.ts");
+const poses = await server.ssrLoadModule("/src/game/poseOverrideInfer.ts");
 
 const { resetWorld, stepSim, world, defendDir, faceYaw } = sim;
+const { inferNamedPose } = poses;
 const { useGame } = store;
 const { setInjectedKeys } = input;
 const { GOAL_LINE_X, CREASE_R } = rink;
@@ -160,12 +162,15 @@ for (const attack of [-1, 1]) {
       place(g, -0.85, 0.41);
       const z0 = g.z;
       for (let i = 0; i < 30; i++) {
-        // Stay-plane crossing is near z −6, outside the stick plus the 6.2 m/s budget.
+        // Stay-plane crossing is near z −6. The release side is +z, so the
+        // rejected chase may step at most 0.30 m that way.
         launch(end, -8, 4, 22, -30);
         stepSim(DT);
-        assert.ok(Math.abs(g.z - z0) < 0.08, `frame ${i} z ${g.z.toFixed(3)} left ${z0}`);
+        assert.ok(g.z > z0 - 0.05, `frame ${i} left the release side (${g.z})`);
+        assert.ok(g.z < z0 + 0.45, `frame ${i} stepped past the side bias (${g.z})`);
         assert.ok(Math.abs(g.z) < CREASE_R - 0.4, `frame ${i} chased the crease edge (${g.z})`);
       }
+      assert.ok(g.z > z0 + 0.12, `did not take the release-side step (${g.z})`);
     });
   }
 }
@@ -180,7 +185,7 @@ test("a bank drops the baseline and a reachable intercept may move", () => {
     launch(end, -8, 4, 22, -30);
     stepSim(DT);
   }
-  assert.ok(Math.abs(g.z) < 0.08, `wide flight moved z to ${g.z}`);
+  assert.ok(g.z > 0.08 && g.z < 0.4, `wide flight left the side step (${g.z})`);
   for (let i = 0; i < 36; i++) {
     launch(end, -8, 0.5, 22, 0);
     stepSim(DT);
@@ -205,8 +210,48 @@ test("a cut toward the post does not leave the stay-plane intercept", () => {
   for (let i = 0; i < 24; i++) {
     launch(end, -puckDepth, pz, speed, vz);
     stepSim(DT);
-    assert.ok(Math.abs(g.z - 0.41) < 0.1, `frame ${i} z ${g.z.toFixed(3)} left the baseline`);
+    assert.ok(g.z < 0.5, `frame ${i} chased the post (${g.z})`);
+    assert.ok(g.z > 0.41 - 0.5, `frame ${i} passed the bias (${g.z})`);
   }
+  assert.ok(g.z < 0.32, `stayed on center (${g.z})`);
+});
+
+test("a negative-side one-timer steps toward the release and delays the glove", () => {
+  prepare(-1);
+  const g = goalie("away");
+  const end = endOf(g.side);
+  parkOthers(g);
+  place(g, -0.85, -0.09);
+  const foe = world.skaters.find((s) => s.side !== g.side && s.kind !== "goalie");
+  assert.ok(foe);
+  for (let i = 0; i < 6; i++) {
+    launch(end, -12, -2, 8, 0);
+    stepSim(DT);
+  }
+  const z0 = g.z;
+  // Frame 1705 shape: release z −10.9, strong +vz, mouth cross near +0.5.
+  for (let i = 0; i < 8; i++) {
+    world.puck.owner = null;
+    world.puck.x = end * GOAL_LINE_X + end * -6.05;
+    world.puck.z = -10.91;
+    world.puck.y = 0.14;
+    world.puck.vx = end * 15.9;
+    world.puck.vz = 30;
+    world.puck.vy = 5;
+    world.lastShooter = foe.id;
+    world.lastShoot = world.time;
+    world.lastPass = -10;
+    stepSim(DT);
+    const after = inferNamedPose(g, g.id);
+    if (i < 5) {
+      assert.equal(after, "goaliePerimeter", `frame ${i} left the previous stance (${after})`);
+      assert.notEqual(after, "goalieUprightBlocker");
+    }
+    assert.ok(g.z < z0 + 0.05, `frame ${i} slid toward the mouth (${g.z})`);
+    assert.ok(g.z > z0 - 0.5, `frame ${i} passed the side bias (${g.z})`);
+  }
+  assert.ok(g.z < z0 - 0.12, `did not step toward the release (${g.z})`);
+  assert.equal(inferNamedPose(g, g.id), "goalieUprightGlove");
 });
 
 test("an 8 m/s loose puck still drives the crease intercept", () => {
