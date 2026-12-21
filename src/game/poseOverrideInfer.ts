@@ -185,32 +185,20 @@ function rememberCreaseStance(id: number, pose: string): string {
 }
 
 /**
- * Height stays with the iron or top-corner request. The hand follows the
- * release side. blockerDir matches pickIronPose: attack +X is +1.
- * side −1 on that goalie is the glove.
+ * Height stays with the iron or top-corner request. The release side is
+ * accepted and ignored. The iron or corner already names the hand.
  */
 function releaseHandPose(
-  s: Skater,
+  _s: Skater,
   iron: string | null,
   corner: "blocker" | "glove" | null,
-  side: -1 | 0 | 1,
+  _side: -1 | 0 | 1,
 ): string | null {
   if (!iron && !corner) return null;
-  if (side === 0 || iron === "goalieUpright") {
-    if (iron) return iron;
-    if (corner === "blocker") return "goalieBlockerSave";
-    if (corner === "glove") return "goalieGloveSave";
-    return null;
-  }
-  const blockerDir = attackDir(s.side) > 0 ? 1 : -1;
-  const blocker = side * blockerDir > 0;
-  if (iron === "goalieUprightGlove" || iron === "goalieUprightBlocker") {
-    return blocker ? "goalieUprightBlocker" : "goalieUprightGlove";
-  }
-  if (iron === "goalieGloveSave" || iron === "goalieBlockerSave" || corner) {
-    return blocker ? "goalieBlockerSave" : "goalieGloveSave";
-  }
-  return iron;
+  if (iron) return iron;
+  if (corner === "blocker") return "goalieBlockerSave";
+  if (corner === "glove") return "goalieGloveSave";
+  return null;
 }
 
 function inferNamedPoseLive(s: Skater, index: number): string | null {

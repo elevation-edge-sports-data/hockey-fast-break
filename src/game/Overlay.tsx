@@ -1171,7 +1171,7 @@ function MainMenus() {
           if (picked.length === 0) return;
           setJerseyStatus("Reading crests…");
           void importJerseyFileList(picked)
-            .then((result) => setJerseyStatus(result.message))
+            .then(() => setJerseyStatus(null))
             .catch(() => setJerseyStatus("Could not import those crests."));
         }}
       />

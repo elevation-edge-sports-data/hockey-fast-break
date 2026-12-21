@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { COL_KIT, UNIFORMS } from "./uniforms";
+import { DEFAULT_HOME_KIT, UNIFORMS } from "./uniforms";
 
 export type CamMode = "classic" | "chase" | "broadcast" | "high" | "freestyle";
 export type ArenaLook = "light" | "dark";
@@ -829,7 +829,7 @@ export function disarmCpuKitCycle(): void {
   cpuCycleArmed = false;
 }
 
-function rollAwayKit(home = COL_KIT): number {
+function rollAwayKit(home = DEFAULT_HOME_KIT): number {
   const ids = UNIFORMS.map((u) => u.id).filter((id) => id !== home);
   return ids[Math.floor(Math.random() * ids.length)] ?? (home === 0 ? 1 : 0);
 }
@@ -860,7 +860,7 @@ function saveKit(key: string, id: number): void {
 }
 
 function loadHomeKit(): number {
-  return loadKit(HOME_KIT_KEY, COL_KIT);
+  return loadKit(HOME_KIT_KEY, DEFAULT_HOME_KIT);
 }
 
 function loadAwayKit(home: number): number {

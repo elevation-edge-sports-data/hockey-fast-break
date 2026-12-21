@@ -37,13 +37,11 @@ export type UniformKit = {
   iconBot?: string;
 };
 
-export const COL_KIT = 0;
-export const VGK_KIT = 1;
-export const DAL_KIT = 2;
+export const DEFAULT_HOME_KIT = 0;
 
 /** Home burgundy and blue (#005488 on helmet, pants, yoke). */
-const AVS_BLUE = "#005488";
-const AVS_BURGUNDY = "#8b2942";
+const BLUE = "#005488";
+const BURGUNDY = "#8b2942";
 
 export function kitName(id: number): string {
   return `Kit ${id + 1}`;
@@ -52,26 +50,26 @@ export function kitName(id: number): string {
 export const UNIFORMS: UniformKit[] = [
   {
     id: 0,
-    helmet: AVS_BLUE,
+    helmet: BLUE,
     visor: "#163a58",
-    jersey: AVS_BURGUNDY,
-    yoke: AVS_BLUE,
-    sleeves: AVS_BLUE,
-    pants: AVS_BLUE,
-    stripe: AVS_BLUE,
-    pantStripe: AVS_BLUE,
-    sockBand: AVS_BURGUNDY,
-    sockBandLow: AVS_BURGUNDY,
+    jersey: BURGUNDY,
+    yoke: BLUE,
+    sleeves: BLUE,
+    pants: BLUE,
+    stripe: BLUE,
+    pantStripe: BLUE,
+    sockBand: BURGUNDY,
+    sockBandLow: BURGUNDY,
     socks: "#ffffff",
-    gloves: AVS_BLUE,
+    gloves: BLUE,
     skates: "#0d0f12",
     number: "#ffffff",
-    numberOutline: AVS_BLUE,
+    numberOutline: BLUE,
     stick: "#1a1c1f",
     tape: "#ffffff",
-    ribbon: AVS_BURGUNDY,
-    crowdPri: AVS_BURGUNDY,
-    crowdSec: AVS_BLUE,
+    ribbon: BURGUNDY,
+    crowdPri: BURGUNDY,
+    crowdSec: BLUE,
     crowdPriRatio: 0.7,
   },
   {

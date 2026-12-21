@@ -12967,12 +12967,43 @@ function slideGoalieToBar(s: Skater, zBar: number, dt: number): void {
   faceGoalieThreat(s, dt);
 }
 
+/**
+ * Post seal is only for a sharp near-post look.
+ * Ordinary angles, far-post threats, and centered releases fall through
+ * to mouth tracking (intercept / release cover).
+ * Bar threats are unaffected.
+ */
+function nearPostSealAllowed(s: Skater, threat: IronThreat): boolean {
+  if (threat.kind !== "post") return false;
+  const puck = world.puck;
+  const end = goalieOwnEnd(s);
+  const attack = -end;
+
+  const cover = goalieReleaseCover.get(s.id);
+  const releaseZ = cover ? cover.pz : puck.z;
+  const releaseSide = Math.sign(releaseZ) || 0;
+  if (releaseSide === 0) return false;
+
+  // Near post only.
+  if (Math.sign(threat.z) !== releaseSide) return false;
+
+  // Sharp: large angle off the goal line, or close to the end line.
+  const sharp = cpuReleaseSharp(puck.x, releaseZ, attack);
+  const fromLine = (end * GOAL_LINE_X - puck.x) * end;
+  const closeToEnd = fromLine < 2.5;
+  if (sharp < 0.45 && !closeToEnd) return false;
+
+  return true;
+}
+
 /** Post or bar seal for either goalie. A clear miss returns false and leaves him alone. */
 function sealIronThreat(s: Skater, dt: number): boolean {
   if (s.kind !== "goalie") return false;
   if (s.stun > 0.04 || s.struck > 0.18 || s.tumble !== 0) return false;
   const ironPlay = ironThreat(goalieOwnEnd(s));
   if (!ironPlay) return false;
+  // Only a sharp near-post look may seal. Everything else guards the mouth.
+  if (ironPlay.kind === "post" && !nearPostSealAllowed(s, ironPlay)) return false;
   // One-timers: the forward sweep can latch a post the shot never meets.
   // A crossing on the other post, or well inside, is a false seal.
   if (ironPlay.kind === "post") {
@@ -13463,8 +13494,6 @@ const RELEASE_COVER_SLIDE = 6.2;
 const RELEASE_OPEN_SLOP = 0.03;
 /** |pz| inside this does not pick a side. */
 const RELEASE_SIDE_DEAD = 0.35;
-/** A rejected crease target may step this far toward the release side. */
-const RELEASE_SIDE_BIAS = 0.3;
 /** Named save pose waits this long after the latch. Five frames at 60 Hz. */
 const RELEASE_POSE_READ = 5 / 60;
 
@@ -13581,24 +13610,9 @@ function pastIntercept(z: number, base: number, hit: number): boolean {
 }
 
 /**
- * A rejected proposal steps at most 0.30 m from the baseline toward the release
- * side. The opening walk can shorten that step. It does not follow the ray.
- */
-function releaseSideTarget(cover: ReleaseCover, line: number, stayOpen: number): number {
-  if (cover.side === 0) return cover.gz;
-  let best = cover.gz;
-  for (let i = 1; i <= 6; i++) {
-    const z = cover.gz + cover.side * RELEASE_SIDE_BIAS * (i / 6);
-    if (releaseOpening(cover, line, z) > stayOpen + RELEASE_OPEN_SLOP) break;
-    best = z;
-  }
-  return best;
-}
-
-/**
  * Keep a proposed crease z only when it moves toward a reachable point on the
  * stored ray and the mouth it leaves open is no larger than staying put.
- * A rejected proposal takes the release-side step. The caller still integrates.
+ * A rejected proposal stays at the latched z. The caller still integrates.
  */
 function limitReleasedCreaseZ(s: Skater, proposedZ: number): number {
   const cover = syncReleaseCover(s);
@@ -13613,7 +13627,7 @@ function limitReleasedCreaseZ(s: Skater, proposedZ: number): number {
     !pastIntercept(proposedZ, cover.gz, hit) &&
     releaseOpening(cover, line, proposedZ) <= stayOpen + RELEASE_OPEN_SLOP;
   if (keeps) return proposedZ;
-  return releaseSideTarget(cover, line, stayOpen);
+  return cover.gz;
 }
 
 /** One lateral offset for this deflected flight, in about ±0.28 m. */
@@ -15315,6 +15329,13 @@ function claimDefendingGoaliePuck(dt: number): void {
       }
     }
     if (Math.hypot(puck.x - g.x, puck.z - g.z) > GOALIE_TEAM_CLAIM_REACH) {
+      drop();
+      continue;
+    }
+    const end = goalieOwnEnd(g);
+    const goalieDepth = g.x * end;
+    const puckDepth = puck.x * end;
+    if (puckDepth > goalieDepth + 0.15) {
       drop();
       continue;
     }
@@ -21774,30 +21795,54 @@ function rushCounts(side: "home" | "away"): { attackers: number; defenders: numb
 }
 
 /**
- * Someone other than the shooter and the goalies is within 1 m of the shooter-to-mouth line.
- * Shooter (0, 0), mouth (10, 0), skater (5, 1) counts. No off-puck input is required.
+ * Screen strength on the shooter-to-mouth lane (0–1).
+ * Qualifying skater = within 1 m lateral, t ∈ (0.08, 0.92).
+ * Strength is 1 when the closest such skater is near the defending goalie
+ * (or the mouth), tapering to 0 when the traffic is far up ice.
  */
-function shotLaneScreen(): boolean {
-  if (world.lastShooter === null) return false;
-  if (world.lastPass > world.lastShoot) return false;
-  if (world.time - world.lastShoot > 3.2) return false;
+function shotLaneScreenStrength(): number {
+  if (world.lastShooter === null) return 0;
+  if (world.lastPass > world.lastShoot) return 0;
+  if (world.time - world.lastShoot > 3.2) return 0;
   const shooter = world.skaters[world.lastShooter];
-  if (!shooter) return false;
+  if (!shooter) return 0;
   const netX = attackDir(shooter.side) * GOAL_LINE_X;
   const dx = netX - shooter.x;
   const dz = -shooter.z;
   const span2 = dx * dx + dz * dz;
-  if (span2 < 1) return false;
+  if (span2 < 1) return 0;
+
+  let goalie: Skater | undefined;
+  for (const s of world.skaters) {
+    if (s.kind === "goalie" && s.side !== shooter.side) {
+      goalie = s;
+      break;
+    }
+  }
+  const refX = goalie ? goalie.x : netX;
+  const refZ = goalie ? goalie.z : 0;
+
+  let minDist = Infinity;
+  let found = false;
   for (const s of world.skaters) {
     if (s.id === shooter.id || s.kind === "goalie") continue;
     const t = ((s.x - shooter.x) * dx + (s.z - shooter.z) * dz) / span2;
     if (t < 0.08 || t > 0.92) continue;
     const lx = shooter.x + dx * t;
     const lz = shooter.z + dz * t;
-    const lat = Math.hypot(s.x - lx, s.z - lz);
-    if (lat <= 1) return true;
+    if (Math.hypot(s.x - lx, s.z - lz) > 1) continue;
+    found = true;
+    const d = Math.hypot(s.x - refX, s.z - refZ);
+    if (d < minDist) minDist = d;
   }
-  return false;
+  if (!found) return 0;
+
+  // Full effect ≤ 4.5 m from the goalie, zero ≥ 14 m
+  const FULL = 4.5;
+  const ZERO = 14;
+  if (minDist <= FULL) return 1;
+  if (minDist >= ZERO) return 0;
+  return (ZERO - minDist) / (ZERO - FULL);
 }
 
 function defendersInLane(shooter: Skater): number {
@@ -25912,11 +25957,11 @@ export function planLowStickRebound(
     const dz = tz - z;
     const dist = Math.hypot(dx, dz) || 1;
     const spd = 8;
-    let vy = 4.2 + kindRoll * 6;
+    let vy = 1.8 + kindRoll * 2.2;
     const along = Math.max(0.2, dx * end);
     const t = along / spd;
     const at = Math.max(y, PUCK_Y + 0.06) + vy * t - 6 * t * t;
-    if (at > GOAL_H - 0.22) vy = Math.max(1.2, (GOAL_H - 0.35 - PUCK_Y) / Math.max(0.08, t));
+    if (at > GOAL_H - 0.22) vy = Math.max(0.6, (GOAL_H - 0.35 - PUCK_Y) / Math.max(0.08, t));
     return {
       vx: (dx / dist) * spd,
       vy,
@@ -25929,8 +25974,9 @@ export function planLowStickRebound(
   const wide = wideStickBack(end, x, z);
   const band = kindRoll < 0.5 ? "board" : kindRoll < 0.75 ? "glass" : "over";
   if (!wide) return low();
-  const vy = stickWallVy(x, z, wide.vx, wide.vz, band);
-  if (vy === null) return low();
+  const rawVy = stickWallVy(x, z, wide.vx, wide.vz, band);
+  if (rawVy === null) return low();
+  const vy = Math.min(rawVy, 2.4);
   return {
     vx: wide.vx,
     vy,
@@ -26151,7 +26197,7 @@ function seatPuckOnContact(puck: Puck, x: number, y: number, z: number): void {
  */
 function goalieDeflectInChance(): number {
   let p = 0.04;
-  if (shotLaneScreen()) p += 0.13;
+  p += 0.13 * shotLaneScreenStrength();
   if (shotWasDeflected()) p += 0.28;
   return p > 0.48 ? 0.48 : p;
 }
@@ -26273,7 +26319,7 @@ function applyGoalieSave(
         puck.vz = (simRand() - 0.5) * 0.7;
       } else if (kind === "long") {
         puck.y = Math.max(puck.y, 0.22 + simRand() * 0.28);
-        puck.vy = 0.9 + simRand() * 1.3;
+        puck.vy = 0.4 + simRand() * 0.6;
         puck.vx = out * (5.6 + simRand() * 4.6);
         puck.vz = slot * (1.1 + simRand() * 2.8);
       } else {
@@ -26299,15 +26345,15 @@ function applyGoalieSave(
           const dx = mate.x - puck.x;
           const dz = mate.z - puck.z;
           const d = Math.hypot(dx, dz) || 1;
-          puck.vy = 2.4 + simRand() * 2.6;
+          puck.vy = 1.1 + simRand() * 0.8;
           puck.vx = (dx / d) * (4.4 + simRand() * 2.2) + out * 0.8;
           puck.vz = (dz / d) * (4.4 + simRand() * 2.2);
         } else if (feed) {
-          puck.vy = 2.8 + simRand() * 2.8;
+          puck.vy = 1.2 + simRand() * 0.9;
           puck.vx = out * (2.2 + simRand() * 3.4);
           puck.vz = slot * (0.8 + simRand() * 2.6);
         } else {
-          puck.vy = 3.4 + simRand() * 3.2;
+          puck.vy = 1.3 + simRand() * 1.0;
           puck.vx = out * (0.8 + simRand() * 2.4);
           puck.vz = slot * (0.6 + simRand() * 2.2) + (simRand() - 0.5) * 1.8;
         }
@@ -26603,7 +26649,7 @@ function cpuSaveMiss(g: Skater, y: number, z: number): boolean {
   const chain = world.passChain;
   miss += chain >= 3 ? 0.38 : chain === 2 ? 0.24 : chain === 1 ? 0.12 : 0;
   // After the body and skill scales, so a screen is still a small extra miss.
-  if (shotLaneScreen()) miss += 0.08;
+  miss += 0.08 * shotLaneScreenStrength();
   if (miss > 0.7) miss = 0.7;
   return simRand() < miss;
 }
@@ -26641,7 +26687,9 @@ function tryGoalieSweep(
         grantGoalieIcePass(g);
         return true;
       }
-      if (!onStick && !onBlocker && cpuSaveMiss(g, y, z) && !takeGoalieDeflectIn(g)) continue;
+      // Body/equipment hit is always a contact. Miss only changes rebound quality.
+      const muffed =
+        !onStick && !onBlocker && cpuSaveMiss(g, y, z) && !takeGoalieDeflectIn(g);
       const out = attackDir(g.side);
       let reboundChance = g.side === "home" ? 0.22 : 0.9;
       if (world.lastShotOneTimer) {
@@ -26650,6 +26698,7 @@ function tryGoalieSweep(
         const clutter = sh ? defendersInLane(sh) > 0 : false;
         reboundChance = oneTimerReboundChance(reboundChance, far || clutter, g.side);
       }
+      if (muffed) reboundChance = Math.max(reboundChance, 0.85);
       seatPuckOnContact(puck, x, y, z);
       if (pathMeetsMouth(puck.x, puck.y, puck.z, puck.vx, puck.vy, puck.vz)) noteShotOnGoal();
       applyGoalieSave(g, puck, reboundChance, g.x + out * 0.65, gloveHit, onStick, onBlocker);
@@ -26698,7 +26747,7 @@ function tryDefendPost(puck: Puck, side: 1 | -1, zPost: number, yHit: number): b
   ) {
     return false;
   }
-  if (shotLaneScreen() && simRand() < 0.12) return false;
+  if (shotLaneScreenStrength() > 0 && simRand() < 0.12 * shotLaneScreenStrength()) return false;
   if (shotWasDeflected() && simRand() < 0.18) return false;
   if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4) return false;
   if (cpuSaveMiss(g, yHit, zPost)) return false;
@@ -26765,7 +26814,7 @@ function lineSaveWhiff(g: Skater, yAt: number, zAt: number): boolean {
   ) {
     return true;
   }
-  if (shotLaneScreen() && simRand() < 0.12) return true;
+  if (shotLaneScreenStrength() > 0 && simRand() < 0.12 * shotLaneScreenStrength()) return true;
   if (shotWasDeflected() && simRand() < 0.18) return true;
   if (g.side === "home" && whiffHot() && shooter?.side === "away" && simRand() < 0.4) return true;
   if (cpuSaveMiss(g, yAt, zAt)) return true;
