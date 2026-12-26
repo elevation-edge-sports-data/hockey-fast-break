@@ -230,6 +230,42 @@ export {
   REF_QUAD_X,
   REF_STAND,
 } from "./faceoff";
+import {
+  bindCpuSim,
+  clearCpuOtId,
+  cpuAttacking,
+  cpuBetterLookMate,
+  cpuBetweenCarrier,
+  cpuCanChase,
+  cpuCarrierDallying,
+  cpuCarrierShotOpen,
+  cpuCleanerMate,
+  cpuDefenders,
+  cpuDekeAt,
+  cpuFarPlay,
+  cpuNzDefenderId,
+  cpuOffensiveBackBand,
+  cpuOtLook,
+  cpuOtRoll,
+  cpuPokeTune,
+  cpuStallDue,
+  cpuStallWish,
+  cpuTargetRank,
+  ensureCpuCarryClock,
+  noteChainReception,
+  pausePassChainHold,
+  releasePassChainHoldId,
+  resetCpuCarryClock,
+  resetPassChain,
+  retargetCpuOtId,
+  retargetPassChainHoldId,
+  setCpuOtRoll,
+  stopPassChainHold,
+  syncPassChainHold,
+  tickPassChainHold,
+  type CarrierWish,
+  type FarPlay,
+} from "./cpu";
 
 export type SkaterKind = "winger" | "defense" | "goalie";
 export type FaceoffPhase = "hold" | "lower" | "fake" | "drop" | "live";
@@ -1191,9 +1227,7 @@ function resetSkaters(): void {
   dekeCommit.clear();
   cpuDekeAt.clear();
   cpuOtLook.clear();
-  cpuCarryId = -1;
-  cpuCarrySince = -1;
-  cpuCarryFrame = Number.NaN;
+  resetCpuCarryClock();
   stickLooseUntil = -1;
   stickLooseBy = -1;
   stickLooseFrom = -1;
@@ -1469,188 +1503,12 @@ let userXProtectId = -1;
 let userXProtectUntil = -1;
 let slapMx = 0;
 let slapMy = 0;
-let cpuOtKey = -1;
-let cpuOtId = -2;
-let cpuOtYes = false;
-/** Breakaway deke already sold this rush. cut is the lateral sign, opposite the goalie pull. */
-const cpuDekeAt = new Map<number, { t: number; cut: number }>();
-/** When the carrier started waiting on a developing odd-man one-timer. */
-const cpuOtLook = new Map<number, number>();
-/** Away CPU who has held the puck since cpuCarrySince. -1 when that possession is not live. */
-let cpuCarryId = -1;
-let cpuCarrySince = -1;
-let cpuCarryFrame = Number.NaN;
-const CPU_STALL_D = 3.5;
-const CPU_STALL_FORWARD = 5.5;
-const CPU_DALLY_D = 1.6;
-const CPU_DALLY_ANY = 2.4;
-const CPU_DALLY_SPEED = 2.2;
-
-function ensureCpuCarryClock(): void {
-  if (cpuCarryFrame === world.time) return;
-  cpuCarryFrame = world.time;
-  const id = world.puck.owner;
-  const s = id !== null ? world.skaters[id] : null;
-  const live =
-    !!s &&
-    s.side === "away" &&
-    s.id !== world.userId &&
-    s.kind !== "goalie" &&
-    !world.faceoff &&
-    !world.stoppage &&
-    !world.whistle;
-  if (!live || s.id !== cpuCarryId) {
-    cpuCarryId = live ? s.id : -1;
-    cpuCarrySince = live ? world.time : -1;
-  }
-}
-
-function cpuCarryAge(): number {
-  return cpuCarrySince < 0 ? 0 : world.time - cpuCarrySince;
-}
 
 let otLinesPass = -1;
 let otLinesShooter = -1;
 let otLines = 0;
 /** One-timer band at release. Own half matches a normal shot. */
 let otZone: "own" | "nz" | "oz" = "oz";
-/** world.time minus seconds already counted in the current 4s window. */
-let passChainHold: number | null = null;
-let passChainHoldId = -1;
-/**
- * Seconds already counted, frozen while the user's pass is in the air.
- * Null while the countdown is running.
- */
-let passChainPaused: number | null = null;
-/** world.time of the release this freeze belongs to. Matches lastPass. */
-let passChainPauseAt = -1;
-/** lastPass timestamp already added, so one catch cannot count twice. */
-let passChainNoted = -1;
-
-function publishPassChain(): void {
-  const n = world.passChain;
-  const ui = useGame.getState();
-  if (ui.passChain !== n) ui.setPassChain(n);
-}
-
-function resetPassChain(): void {
-  passChainHold = null;
-  passChainHoldId = -1;
-  passChainPaused = null;
-  passChainPauseAt = -1;
-  passChainNoted = -1;
-  if (world.passChain !== 0) world.passChain = 0;
-  publishPassChain();
-}
-
-function clearPassChain(): void {
-  passChainHold = null;
-  passChainHoldId = -1;
-  passChainPaused = null;
-  passChainPauseAt = -1;
-  if (world.passChain !== 0) world.passChain = 0;
-  publishPassChain();
-}
-
-/** A home teammate who was the target takes a live pass. Time does not do this. */
-function noteChainReception(s: Skater): void {
-  if (world.stoppage || world.faceoff || world.whistle === "goal") return;
-  if (s.side !== "home" || world.lastPassTo !== s.id) return;
-  if (!(world.lastShoot < world.lastPass)) return;
-  const passer = world.lastPasser !== null ? world.skaters[world.lastPasser] : undefined;
-  if (!passer || passer.side !== "home" || passer.id === s.id) return;
-  if (passChainNoted === world.lastPass) return;
-  passChainNoted = world.lastPass;
-  world.passChain += 1;
-  publishPassChain();
-  if (passChainPaused !== null && world.lastPass === passChainPauseAt) resumePassChainHold(s.id);
-}
-
-/** A clear that is not a pass ends the hold. Under 4s does not subtract. */
-function stopPassChainHold(id: number): void {
-  if (id !== world.userId) return;
-  passChainHold = null;
-  passChainHoldId = -1;
-  passChainPaused = null;
-  passChainPauseAt = -1;
-}
-
-/** Freeze the 4s countdown on the user's pass release. Flight does not count. */
-function pausePassChainHold(id: number): void {
-  if (id !== world.userId || passChainPaused !== null) return;
-  let elapsed = 0;
-  if (passChainHold !== null && passChainHoldId === id) {
-    elapsed = Math.max(0, world.time - passChainHold);
-  }
-  if (elapsed >= 4) {
-    const steps = Math.floor(elapsed / 4);
-    elapsed -= steps * 4;
-    const next = Math.max(0, world.passChain - steps);
-    if (next !== world.passChain) {
-      world.passChain = next;
-      publishPassChain();
-    }
-  }
-  passChainPaused = elapsed;
-  passChainPauseAt = world.time;
-  passChainHold = null;
-  passChainHoldId = -1;
-}
-
-/** Continue the frozen window. The gap since the release is not added. */
-function resumePassChainHold(id: number): void {
-  if (passChainPaused === null) return;
-  const elapsed = passChainPaused;
-  passChainPaused = null;
-  passChainPauseAt = -1;
-  passChainHold = world.time - elapsed;
-  passChainHoldId = id;
-}
-
-function syncPassChainHold(): void {
-  const owner = world.puck.owner !== null ? world.skaters[world.puck.owner] : undefined;
-  if (owner?.side === "away") {
-    clearPassChain();
-    return;
-  }
-  if (passChainPaused !== null) {
-    // The pass is still out, or the user has it back. Do not count the gap.
-    if (owner?.id === world.userId) resumePassChainHold(owner.id);
-    return;
-  }
-  if (passChainHold !== null && owner?.id === passChainHoldId) return;
-  if (owner?.id !== world.userId) {
-    passChainHold = null;
-    passChainHoldId = -1;
-    return;
-  }
-  // Origin is the frame the user has the puck, never lastPass.
-  if (passChainHold === null || passChainHoldId !== owner.id) {
-    passChainHold = world.time;
-    passChainHoldId = owner.id;
-  }
-}
-
-function tickPassChainHold(): void {
-  if (passChainPaused !== null) return;
-  if (passChainHold === null || world.puck.owner !== passChainHoldId) return;
-  const elapsed = world.time - passChainHold;
-  if (elapsed < 4) return;
-  const steps = Math.floor(elapsed / 4);
-  passChainHold += steps * 4;
-  const next = Math.max(0, world.passChain - steps);
-  if (next === world.passChain) return;
-  world.passChain = next;
-  publishPassChain();
-}
-
-function cpuPokeTune(): { reach: number } {
-  const n = world.passChain;
-  if (n >= 3) return { reach: 0.55 };
-  if (n === 2) return { reach: 0.72 };
-  if (n === 1) return { reach: 0.95 };
-  return { reach: 1.22 };
-}
 let shotIron: { kind: "post" | "bar"; z: number; y: number } | null = null;
 let shotSharp = 0;
 let shotReleaseZ = 0;
@@ -2337,33 +2195,6 @@ function armFaceoffBackSkate(): void {
   const pick = pool[Math.floor(simRand() * pool.length)]!;
   faceoffBackId = pick.id;
   faceoffBackSwingAt = world.time + 0.5;
-}
-
-/**
- * CPU is closer to its own goal than the carrier, and the carrier sits in a
- * ±30° cone along the line from the CPU away from that goal mouth.
- */
-function cpuBetweenCarrier(s: Skater, holder: Skater): boolean {
-  const mouthX = defendDir(s.side) * GOAL_LINE_X;
-  const cpuGoal = Math.hypot(s.x - mouthX, s.z);
-  const carrierGoal = Math.hypot(holder.x - mouthX, holder.z);
-  if (carrierGoal <= cpuGoal + 0.05) return false;
-  const dx = holder.x - s.x;
-  const dz = holder.z - s.z;
-  const d = Math.hypot(dx, dz);
-  if (d < 3 || d > 12) return false;
-  const axisX = s.x - mouthX;
-  const axisZ = s.z;
-  const axis = Math.hypot(axisX, axisZ) || 1;
-  const dot = (dx * axisX + dz * axisZ) / (d * axis);
-  const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
-  return ang <= Math.PI / 6;
-}
-
-function cpuOffensiveBackBand(s: Skater): boolean {
-  if (s.kind === "goalie" || world.puck.owner !== s.id) return false;
-  const past = s.x * attackDir(s.side) - BLUE_X;
-  return past >= 0 && past <= SKATER_STICK_LEN;
 }
 
 /** Sets or clears backskate for one CPU skater or CPU goalie. */
@@ -3285,7 +3116,7 @@ function updateGoaliePads(s: Skater, dt: number): void {
   s.lean += (leanWant + s.coverPose * 0.12 - s.lean) * pk;
 }
 
-function nearestFoe(s: Skater): { d: number; foe: Skater | null } {
+export function nearestFoe(s: Skater): { d: number; foe: Skater | null } {
   let best = Infinity;
   let foe: Skater | null = null;
   for (const o of world.skaters) {
@@ -3433,7 +3264,7 @@ function lanesShare(ax: number, az: number, bx: number, bz: number, attack: numb
   );
 }
 
-function laneBlocked(
+export function laneBlocked(
   x0: number,
   z0: number,
   x1: number,
@@ -3554,6 +3385,19 @@ let dLedRushId = -1;
 const dLedLaneZ = new Map<number, number>();
 let nzSafetyFrame = Number.NaN;
 let nzSafetyId = -1;
+
+export function readNzSafetyFrame(): number {
+  return nzSafetyFrame;
+}
+export function writeNzSafetyFrame(frame: number): void {
+  nzSafetyFrame = frame;
+}
+export function readNzSafetyId(): number {
+  return nzSafetyId;
+}
+export function writeNzSafetyId(id: number): void {
+  nzSafetyId = id;
+}
 
 function wingAimsThisFrame(): Map<number, { tx: number; tz: number }> {
   if (wingAimFrame !== world.time) {
@@ -3732,32 +3576,6 @@ function teammateNear(tx: number, tz: number, s: Skater, holderId: number): bool
 function puckInNeutralZone(): boolean {
   const x = world.puck.x;
   return x >= -BLUE_X + 0.35 && x <= BLUE_X - 0.4;
-}
-
-function cpuNzDefenderId(): number {
-  if (nzSafetyFrame === world.time) return nzSafetyId;
-  nzSafetyFrame = world.time;
-  const own = defendDir("away");
-  const defs: Skater[] = [];
-  for (const p of world.skaters) {
-    if (p.side !== "away" || p.kind !== "defense") continue;
-    if (p.stun > 0.45 || p.struck > 0.5) continue;
-    defs.push(p);
-  }
-  if (!defs.length) {
-    nzSafetyId = -1;
-    return -1;
-  }
-  const holder = world.puck.owner !== null ? world.skaters[world.puck.owner] : null;
-  let primary = -1;
-  if (holder && holder.id === world.userId && holder.kind !== "goalie" && holder.side === "home") {
-    primary = userPressIds(holder).primary;
-  }
-  const pool = defs.filter((d) => d.id !== primary);
-  const choices = pool.length ? pool : defs;
-  choices.sort((a, b) => b.x * own - a.x * own || a.id - b.id);
-  nzSafetyId = choices[0]!.id;
-  return nzSafetyId;
 }
 
 /** A defender between the carrier and the spot. Wider than laneBlocked, so a near miss still hides it. */
@@ -4127,13 +3945,6 @@ function houseDefenderId(side: "home" | "away"): number {
   return d ? d.id : -1;
 }
 
-function cpuCanChase(s: Skater): boolean {
-  if (s.kind === "goalie" || s.id === world.userId) return false;
-  if (s.smashKind > 0 || s.dive > 0.2) return false;
-  if (s.stun > 0.45 || s.struck > 0.5 || s.tumble !== 0) return false;
-  return true;
-}
-
 let endChaseFrame = Number.NaN;
 let endChaseKey = "";
 let endChaseHome = -1;
@@ -4245,8 +4056,6 @@ function repulsion(s: Skater): { x: number; z: number } {
   return { x, z };
 }
 
-type CarrierWish = { wx: number; wz: number; mag: number; burst: boolean };
-
 function opposingGoalie(side: "home" | "away"): boolean {
   return world.skaters.some((p) => p.kind === "goalie" && p.side !== side);
 }
@@ -4286,7 +4095,7 @@ function carrierPush(
  * Opponents in the pass lane, including a goalie who has come out.
  * Wider than laneBlocked, which missed a stick beside the lane and skipped goalies.
  */
-function passTraffic(
+export function passTraffic(
   x0: number,
   z0: number,
   x1: number,
@@ -4308,65 +4117,6 @@ function passTraffic(
     if (Math.hypot(o.x - px, o.z - pz) < reach) n += 1;
   }
   return n;
-}
-
-/** How good a finish is from here. The crease counts. A point look does not match it. */
-function cpuFinishChance(mate: Skater, attack: number): number {
-  const depth = (attack * GOAL_LINE_X - mate.x) * attack;
-  const lat = Math.abs(mate.z);
-  let score = 0.6;
-  if (depth >= -0.55 && depth < 7.2 && lat < 8) score += 8;
-  else if (depth >= -0.55 && depth < 14 && lat < 11) score += 3.4;
-  else if (depth >= -0.55 && depth < 20) score += 0.8;
-  score += Math.max(0, 3.2 - Math.abs(depth - 4.5)) * 0.2;
-  score -= Math.max(0, lat - 4) * 0.15;
-  return score;
-}
-
-/** Open, high-chance targets outrank a contested look through traffic. */
-function cpuTargetRank(from: Skater, mate: Skater): number {
-  const dist = Math.hypot(mate.x - from.x, mate.z - from.z);
-  const traffic = passTraffic(from.x, from.z, mate.x, mate.z, from.side);
-  const attack = attackDir(from.side);
-  const depth = (attack * GOAL_LINE_X - mate.x) * attack;
-  const finish = cpuFinishChance(mate, attack);
-  const open = Math.min(4.5, nearestFoe(mate).d);
-  const inside = depth > -0.55 && depth < 18 ? (18 - depth) * 0.06 : 0;
-  const deep = depth >= 18 ? Math.min(1.8, 0.9 + (depth - 18) * 0.15) : 0;
-  return finish + inside + open * 0.32 - deep - dist * 0.06 - traffic * 5.5;
-}
-
-/**
- * Clean teammate who should take the pass instead of a contested or covered one.
- * A pass through traffic is not kept when this player can be reached cleanly.
- * A clear lane stays unless the receiver is inside stick range.
- * A look inside 18 m is not traded for a player behind that line.
- */
-function cpuCleanerMate(from: Skater, mate: Skater): Skater | null {
-  const traffic = passTraffic(from.x, from.z, mate.x, mate.z, from.side);
-  const cover = nearestFoe(mate).d;
-  if (traffic === 0 && cover >= 1.8) return null;
-  const attack = attackDir(from.side);
-  const mateDepth = (attack * GOAL_LINE_X - mate.x) * attack;
-  const slotLook = mateDepth > -0.55 && mateDepth < 18;
-  const penalty = traffic >= 2 ? 4 : traffic > 0 ? 2.2 : 1.6;
-  let best: Skater | null = null;
-  let bestScore = cpuTargetRank(from, mate) - penalty;
-  for (const m of teammatesOf(from)) {
-    if (m.id === mate.id || m.stun > 0.2 || m.struck > 0.35 || m.dive > 0 || m.tumble !== 0)
-      continue;
-    if (passTraffic(from.x, from.z, m.x, m.z, from.side) > 0) continue;
-    const dist = Math.hypot(m.x - from.x, m.z - from.z);
-    if (dist < 2.6 || dist > 26) continue;
-    const depth = (attack * GOAL_LINE_X - m.x) * attack;
-    if (slotLook && depth >= 18) continue;
-    const score = cpuTargetRank(from, m);
-    if (score > bestScore) {
-      bestScore = score;
-      best = m;
-    }
-  }
-  return best;
 }
 
 /**
@@ -4457,15 +4207,6 @@ function steerBreakawayDeke(
   return carrierPush(s, attack, tx, tz, 0.98, false);
 }
 
-/** Shot the normal block would take. A close checker should not lose this to the rush. */
-function cpuCarrierShotOpen(s: Skater, distMouth: number): boolean {
-  if (world.time - world.lastShoot <= 0.55) return false;
-  if (distMouth >= 11.5 || distMouth <= 1.15 || Math.abs(s.z) >= 6.2) return false;
-  const idle = userIdle() && s.side === "away";
-  const pressure = nearestFoe(s).d;
-  return distMouth < (idle ? 10.4 : 8.2) || pressure < (idle ? 4.4 : 3.4) || Math.abs(s.z) < 3.2;
-}
-
 /**
  * Away CPU only. 2-on-0 passes for a one-timer when a mate can shoot it.
  * A solo breakaway dekes. Anything else, including a defender in the rush, returns null
@@ -4527,41 +4268,6 @@ function thinkCpuRush(
     return steerBreakawayDeke(s, attack, mouth, distMouth);
   }
   return null;
-}
-
-/** Higher is a straighter look at the net. Sharp corners and traffic score lower. */
-function cpuLook(s: Skater, attack: number): number {
-  const from = passOrigin(s);
-  const sharp = cpuReleaseSharp(from.x, from.z, attack);
-  const depth = (attack * GOAL_LINE_X - from.x) * attack;
-  const slot = depth > 3.2 && depth < 13 && Math.abs(from.z) < 4.2 ? 0.28 : 0;
-  const traffic = nearestFoe(s).d < 2.2 ? 0.22 : defendersInLane(s) > 0 ? 0.12 : 0;
-  return 1 - sharp + slot - traffic;
-}
-
-/** Teammate with a clearly better angle. A slot look is not given up for a small edge. */
-function cpuBetterLookMate(s: Skater, attack: number): Skater | null {
-  const from = passOrigin(s);
-  const sharp = cpuReleaseSharp(from.x, from.z, attack);
-  const margin = sharp < 0.28 ? 0.38 : 0.16;
-  let best: Skater | null = null;
-  let bestScore = cpuLook(s, attack) + margin;
-  const mouth = attack * GOAL_LINE_X;
-  for (const m of teammatesOf(s)) {
-    if (m.stun > 0.3 || m.struck > 0.35 || m.dive > 0 || m.tumble !== 0) continue;
-    const depth = (mouth - m.x) * attack;
-    if (depth < 2.2 || depth > 18 || Math.abs(m.z) > 10) continue;
-    const md = Math.hypot(m.x - s.x, m.z - s.z);
-    if (md < 3.2 || md > 18) continue;
-    if (laneBlocked(s.x, s.z, m.x, m.z, s.side) || passTraffic(s.x, s.z, m.x, m.z, s.side) > 0)
-      continue;
-    const score = cpuLook(m, attack);
-    if (score > bestScore) {
-      bestScore = score;
-      best = m;
-    }
-  }
-  return best;
 }
 
 function shootoutCpuShooter(s: Skater): boolean {
@@ -4677,42 +4383,6 @@ function thinkShootoutCarry(s: Skater): CarrierWish {
   return shootoutArcWish(s, attack, tx, tz, mag, burst);
 }
 
-function cpuStallDue(s: Skater, pressure: number): boolean {
-  if (s.side !== "away" || s.id === world.userId || s.kind === "goalie") return false;
-  if (!carrierInOffensiveZone(s)) return false;
-  if (pressure < 2.35) return false;
-  const age = cpuCarryAge();
-  const limit = s.kind === "defense" ? CPU_STALL_D : CPU_STALL_FORWARD;
-  if (age < limit) return false;
-  const slow = Math.hypot(s.vx, s.vz) < CPU_DALLY_SPEED;
-  return s.kind === "defense" || slow || Math.abs(s.z) >= 6.2;
-}
-
-function cpuStallWish(s: Skater, attack: number, distMouth: number): CarrierWish | null {
-  const mate = bestPassTarget(s, attack, 0);
-  if (mate) {
-    const md = Math.hypot(mate.x - s.x, mate.z - s.z);
-    if (md > 3.2 && md < 18 && world.time - world.lastPass > 1.15 && aiPass(s, mate)) {
-      return { wx: 0, wz: 0, mag: 0.2, burst: false };
-    }
-  }
-  const idle = userIdle();
-  const shootOk =
-    simRand() <
-    (idle ? 0.52 : 0.28) + cpuMul("off") * (idle ? 0.5 : 0.72) + (whiffHot() ? 0.42 : 0);
-  if (
-    shootOk &&
-    world.time - world.lastShoot > 0.55 &&
-    distMouth < 14 &&
-    distMouth > 1.15 &&
-    Math.abs(s.z) < 12
-  ) {
-    shootAtNet(s);
-    return { wx: 0, wz: 0, mag: 0.15, burst: false };
-  }
-  return null;
-}
-
 function thinkCarrier(s: Skater): CarrierWish {
   ensureCpuCarryClock();
   if (decidedShootoutShooter(s)) return { wx: 0, wz: 0, mag: 0, burst: false };
@@ -4794,7 +4464,7 @@ function inPressPeel(id: number): boolean {
   return world.time >= a && world.time < b;
 }
 
-function userPressIds(holder: Skater): { primary: number; second: number } {
+export function userPressIds(holder: Skater): { primary: number; second: number } {
   if (pressCacheT === world.time) return { primary: pressPrimary, second: pressSecond };
   const dist = (p: Skater) => Math.hypot(p.x - holder.x, p.z - holder.z);
   const foes: Skater[] = [];
@@ -6099,12 +5769,6 @@ function xFromOzDepth(attack: number, depth: number): number {
   return attack * (GOAL_LINE_X - depth);
 }
 
-function cpuDefenders(side: "home" | "away"): Skater[] {
-  return world.skaters
-    .filter((p) => p.side === side && p.kind === "defense" && p.id !== world.userId)
-    .sort((a, b) => a.id - b.id);
-}
-
 function defenseRole(s: Skater): number {
   const i = cpuDefenders(s.side).findIndex((p) => p.id === s.id);
   return i < 0 ? 0 : i;
@@ -6337,7 +6001,7 @@ function netCrashSpot(holder: Skater): { tx: number; tz: number } {
 }
 
 /** Carrier is across his own attacking blue. */
-function carrierInOffensiveZone(holder: Skater | null): boolean {
+export function carrierInOffensiveZone(holder: Skater | null): boolean {
   if (!holder || holder.kind === "goalie") return false;
   if (world.faceoff || world.stoppage || world.whistle) return false;
   return holder.x * attackDir(holder.side) > BLUE_X + BLUE_LINE_W * 0.5 - 0.05;
@@ -6365,17 +6029,6 @@ function ozFormationAnchor(
   if (!passer || passer.side !== "away" || passer.kind === "goalie") return null;
   if (world.puck.x * attackDir("away") <= BLUE_X + BLUE_LINE_W * 0.5 - 0.05) return null;
   return passer;
-}
-
-function cpuCarrierDallying(holder: Skater | null): boolean {
-  if (!holder || holder.side !== "away" || holder.id !== cpuCarryId) return false;
-  if (!carrierInOffensiveZone(holder)) return false;
-  if (oddManTriangleRush(holder)) return false;
-  const slow = Math.hypot(holder.vx, holder.vz) < CPU_DALLY_SPEED;
-  if (!slow) return false;
-  const age = cpuCarryAge();
-  if (holder.kind === "defense" && age > CPU_DALLY_D) return true;
-  return age > CPU_DALLY_ANY;
 }
 
 let cornerFrame = Number.NaN;
@@ -7083,7 +6736,7 @@ function rushForwards(side: "home" | "away"): Skater[] {
  * Three forwards in the offensive zone on a 3-on-0 or 3-on-1, carrier already
  * inside the end-zone circles. A wing is carrying, so the center can trail.
  */
-function oddManTriangleRush(holder: Skater): boolean {
+export function oddManTriangleRush(holder: Skater): boolean {
   if (holder.kind !== "winger" || forwardRole(holder) === "center") return false;
   if (!carrierInOffensiveZone(holder)) return false;
   const attack = attackDir(holder.side);
@@ -15127,7 +14780,7 @@ function aimDir(s: Skater, mx: number, my: number): { ax: number; az: number } {
   return { ax: fx, az: fz };
 }
 
-function teammatesOf(from: Skater): Skater[] {
+export function teammatesOf(from: Skater): Skater[] {
   return world.skaters.filter(
     (s) => s.id !== from.id && s.side === from.side && s.kind !== "goalie",
   );
@@ -15318,7 +14971,7 @@ function reachPoint(
   return { x: ox + (dx / travel) * reach, z: oz + (dz / travel) * reach, eta };
 }
 
-function bestPassTarget(from: Skater, ax: number, az: number, requireAim = false): Skater | null {
+export function bestPassTarget(from: Skater, ax: number, az: number, requireAim = false): Skater | null {
   const mates = teammatesOf(from);
   if (!mates.length) return null;
   const cpuGoalie = from.kind === "goalie" && from.side !== "home";
@@ -15429,7 +15082,7 @@ function laneLanding(
   return { x: bestX, z: bestZ };
 }
 
-function passOrigin(s: Skater): { x: number; z: number } {
+export function passOrigin(s: Skater): { x: number; z: number } {
   if (s.kind === "goalie") {
     const attack = attackDir(s.side);
     return { x: s.x + attack * 1.35, z: s.z };
@@ -16049,7 +15702,6 @@ function clearPassTarget(from: Skater, ax: number, az: number, aimed: boolean): 
   return best;
 }
 
-type FarPlay = { flip: boolean; bank: -1 | 0 | 1; high: boolean };
 type FarLuck = "in" | "post" | "bar" | "wide" | "over";
 
 function farPlayFromStick(mx: number, my: number, hold: boolean): FarPlay {
@@ -16061,14 +15713,6 @@ function farPlayFromStick(mx: number, my: number, hold: boolean): FarPlay {
   // User aim up = high flip. User aim down = full-rink shot. No ice-level clear.
   const up = aim.hgt > 0.22;
   return { flip: bank === 0 && up, bank, high: hold };
-}
-
-function cpuFarPlay(): FarPlay {
-  // No high flip. A random loft was clearing the far crossbar.
-  const r = simRand();
-  if (r < 0.5) return { flip: false, bank: 0, high: false };
-  if (r < 0.75) return { flip: false, bank: -1, high: false };
-  return { flip: false, bank: 1, high: false };
 }
 
 function farLuck(): FarLuck {
@@ -19346,7 +18990,7 @@ function cpuFinishOnNet(s: Skater, oneTimer: boolean): void {
   beginShotSpeedTrack();
 }
 
-function shootAtNet(s: Skater): void {
+export function shootAtNet(s: Skater): void {
   if (periodEndLive() || shootoutBlocksPuckPlay()) return;
   if (world.drillWon) return;
   if (cpuShotRelease(s)) {
@@ -19474,7 +19118,7 @@ function cpuWantsSaucer(s: Skater, mate: Skater): boolean {
   return simRand() < Math.min(0.8, p);
 }
 
-function aiPass(s: Skater, mate: Skater): boolean {
+export function aiPass(s: Skater, mate: Skater): boolean {
   if (periodEndLive() || shootoutCpuShooter(s)) return false;
   const better = cpuCleanerMate(s, mate);
   if (better) mate = better;
@@ -20648,7 +20292,7 @@ function shotLaneScreenStrength(): number {
   return (ZERO - minDist) / (ZERO - FULL);
 }
 
-function defendersInLane(shooter: Skater): number {
+export function defendersInLane(shooter: Skater): number {
   const attack = attackDir(shooter.side);
   const netX = attack * GOAL_LINE_X;
   const dx = netX - shooter.x;
@@ -20853,20 +20497,7 @@ function spillCheckedPuck(s: Skater, hitter?: Skater): void {
   if (world.lastPasser === s.id) world.lastPasser = null;
 }
 
-function cpuAttacking(): boolean {
-  const owner = world.puck.owner !== null ? world.skaters[world.puck.owner] : null;
-  if (owner?.side === "away") return true;
-  if (owner?.side === "home") return false;
-  const last =
-    world.lastShooter !== null
-      ? world.skaters[world.lastShooter]
-      : world.lastPasser !== null
-        ? world.skaters[world.lastPasser]
-        : undefined;
-  return last?.side === "away" && world.puck.x * defendDir("home") > -BLUE_X - 1.2;
-}
-
-function whiffHot(): boolean {
+export function whiffHot(): boolean {
   return world.time < world.whiffUntil;
 }
 
@@ -25670,9 +25301,8 @@ function cpuOneTimerAttempt(s: Skater): boolean {
   const attack = attackDir(s.side);
   const distMouth = (attack * GOAL_LINE_X - s.x) * attack;
   if (distMouth < 1.05 || distMouth > 24 || Math.abs(s.z) > 12) return false;
-  if (cpuOtKey === world.lastPass && cpuOtId === s.id) return cpuOtYes;
-  cpuOtKey = world.lastPass;
-  cpuOtId = s.id;
+  const rolled = cpuOtRoll(world.lastPass, s.id);
+  if (rolled !== null) return rolled;
   const rush = rushCounts(s.side);
   if (
     opposingGoalie(s.side) &&
@@ -25681,7 +25311,7 @@ function cpuOneTimerAttempt(s: Skater): boolean {
     distMouth < 17 &&
     Math.abs(s.z) < 10
   ) {
-    cpuOtYes = true;
+    setCpuOtRoll(world.lastPass, s.id, true);
     return true;
   }
   const lines = passLinesCrossed(world.lastPassX, s.x);
@@ -25689,8 +25319,9 @@ function cpuOneTimerAttempt(s: Skater): boolean {
   let p = hot ? 0.74 : distMouth < 20 ? 0.48 : 0.3;
   if (lines >= 2) p = hot ? 0.05 : 0.02;
   else if (lines >= 1) p = hot ? 0.15 : distMouth < 20 ? 0.08 : 0.04;
-  cpuOtYes = simRand() < p;
-  return cpuOtYes;
+  const yes = simRand() < p;
+  setCpuOtRoll(world.lastPass, s.id, yes);
+  return yes;
 }
 
 function cpuOneTimerShot(s: Skater): void {
@@ -36221,8 +35852,8 @@ function forgetSkaterId(id: number): void {
   if (precedeId === id) precedeId = null;
   delayOnside = delayOnside.filter((n) => n !== id);
   if (passSpeedCutFor === id) passSpeedCutFor = -1;
-  if (cpuOtId === id) cpuOtId = -2;
-  if (passChainHoldId === id) passChainHoldId = -1;
+  clearCpuOtId(id);
+  releasePassChainHoldId(id);
   if (goalieRageId === id) goalieRageId = null;
   if (boardCutId === id) boardCutId = -1;
   if (depthId === id) depthId = -1;
@@ -36296,8 +35927,8 @@ function rewriteSkaterId(from: number, to: number): void {
   if (precedeId === from) precedeId = to;
   delayOnside = delayOnside.map((n) => (n === from ? to : n));
   passSpeedCutFor = num(passSpeedCutFor);
-  cpuOtId = num(cpuOtId);
-  passChainHoldId = num(passChainHoldId);
+  retargetCpuOtId(from, to);
+  retargetPassChainHoldId(from, to);
   if (goalieRageId === from) goalieRageId = to;
   boardCutId = num(boardCutId);
   depthId = num(depthId);
@@ -36518,6 +36149,31 @@ bindDrillSim({
   clearIronResolved,
   takeIronResolved,
   ironResolvedNow,
+});
+bindCpuSim({
+  world,
+  attackDir,
+  defendDir,
+  userPressIds,
+  readNzSafetyFrame,
+  writeNzSafetyFrame,
+  readNzSafetyId,
+  writeNzSafetyId,
+  nearestFoe,
+  passTraffic,
+  teammatesOf,
+  userIdle,
+  passOrigin,
+  cpuReleaseSharp,
+  defendersInLane,
+  laneBlocked,
+  carrierInOffensiveZone,
+  oddManTriangleRush,
+  bestPassTarget,
+  aiPass,
+  cpuMul,
+  whiffHot,
+  shootAtNet,
 });
 resetWorld();
 
