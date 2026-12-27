@@ -5242,7 +5242,7 @@ const NET_FACE_CONE = 0.82;
 
 /** Dot of heading with the attacking net. 1 faces that net. Same heading as faceYaw. */
 function netFaceAlign(s: Skater): number {
-  const attack = attackDir(s.side);
+  const attack = shotFaceAttack(s);
   const dx = attack * GOAL_LINE_X - s.x;
   const dz = -s.z;
   const d = Math.hypot(dx, dz) || 1;
@@ -5259,12 +5259,21 @@ function shotFaceUnsafe(s: Skater): boolean {
 }
 
 /**
+ * Drill always shoots at +X. Other modes follow the shooter's attack end.
+ * homeAttack is -1 in drill, so attackDir would turn a shot away from the net.
+ */
+function shotFaceAttack(s: Skater): 1 | -1 {
+  if (useGame.getState().clockMode === "drill") return drillAttackSide();
+  return attackDir(s.side) as 1 | -1;
+}
+
+/**
  * Smooth turn onto the attacking net. No snap, and no change once he is in the cone.
  * Net vector is attack * GOAL_LINE_X, then turnToward, the same yaw as faceYaw.
  */
 function turnTowardNet(s: Skater, dt: number, rate: number): void {
   if (shotFaceUnsafe(s) || netFaceAlign(s) >= NET_FACE_CONE) return;
-  const attack = attackDir(s.side);
+  const attack = shotFaceAttack(s);
   s.yaw = turnToward(s.yaw, attack * GOAL_LINE_X - s.x, -s.z, rate, dt);
 }
 
@@ -5276,7 +5285,7 @@ function faceShotRelease(s: Skater): void {
 /** Wide enough for a point one-timer. Does not decide who skates to the intercept. */
 function canFaceForShot(s: Skater): boolean {
   if (behindOwnGoalLine(s)) return false;
-  const attack = attackDir(s.side);
+  const attack = shotFaceAttack(s);
   const depth = (attack * GOAL_LINE_X - s.x) * attack;
   return depth > 1.2 && depth < 26 && Math.abs(s.z) < 12.6;
 }
@@ -28516,6 +28525,8 @@ type ReplaySnap = {
     /** Inside-mesh contact still showing. Older snaps omit it. */
     mesh?: MeshContactSnap;
   };
+  /** Drill shot ghosts still in flight at this frame. Absent on older snaps. */
+  ghosts?: { x: number; z: number; y: number; vx: number; vz: number; vy: number; age: number; strike: boolean }[];
   userId: number;
   bodies: ReplayBody[];
   ref: ReplayRef;
@@ -29760,6 +29771,16 @@ function recordReplay(force = false): void {
       lastBounceAt,
       ...(mesh ? { mesh } : {}),
     },
+    ghosts: world.drillGhosts.map((g) => ({
+      x: g.x,
+      z: g.z,
+      y: g.y,
+      vx: g.vx,
+      vz: g.vz,
+      vy: g.vy,
+      age: g.age,
+      strike: g.strike,
+    })),
     userId: world.userId,
     bodies: world.skaters.map((s, i) => snapBody(s, i)),
     ref: snapRef(),
@@ -29864,6 +29885,17 @@ function applyReplaySnap(snap: ReplaySnap): void {
   p.vy = snap.puck.vy;
   p.owner = snap.puck.owner;
   restoreReplayMesh(snap.puck.mesh ?? null, snap.simTime);
+  world.drillGhosts = (snap.ghosts ?? []).map((g) => ({
+    x: g.x,
+    z: g.z,
+    y: g.y,
+    vx: g.vx,
+    vz: g.vz,
+    vy: g.vy,
+    owner: null,
+    age: g.age,
+    strike: g.strike,
+  }));
   world.userId = snap.userId;
   replayRagePose.clear();
   ensureReplayRoster(snap.bodies);
@@ -30226,6 +30258,10 @@ export type ReplayFormationExport = {
   seed?: number;
   /** world.time when the frame was recorded. Older files omit it. */
   simTime?: number;
+  /** Drill ghosts still in flight. Absent on older downloads. */
+  ghosts?: { x: number; z: number; y: number; vx: number; vz: number; vy: number; age: number; strike: boolean }[];
+  /** Target board at this frame. Absent on older downloads. */
+  targets?: { drillGone: boolean[]; drillCards: { x: number; y: number; z: number; vx: number; vy: number; vz: number; age: number }[] };
 };
 
 function recordedRoster(
@@ -30475,6 +30511,28 @@ function replayExport(
     ...(original.camBasis ? { camBasis: { ...original.camBasis } } : {}),
     ...(seed !== undefined ? { seed } : {}),
     ...(original.simTime !== undefined ? { simTime: original.simTime } : {}),
+    ...(original.ghosts && original.ghosts.length
+      ? {
+          ghosts: original.ghosts.map((g) => ({
+            x: g.x,
+            z: g.z,
+            y: g.y,
+            vx: g.vx,
+            vz: g.vz,
+            vy: g.vy,
+            age: g.age,
+            strike: g.strike,
+          })),
+        }
+      : {}),
+    ...(original.targets
+      ? {
+          targets: {
+            drillGone: original.targets.drillGone.slice(),
+            drillCards: original.targets.drillCards.map((c) => ({ ...c })),
+          },
+        }
+      : {}),
   };
 }
 
@@ -33389,6 +33447,12 @@ function clearShootout(): void {
   if (had) ui.setShootout(null);
 }
 
+export function clearLiveShootoutForReplay(): void {
+  world.shootout = null;
+  const ui = useGame.getState();
+  if (ui.shootout !== null) ui.setShootout(null);
+}
+
 function shuffleNums(list: readonly number[]): number[] {
   const out = [...list];
   for (let i = out.length - 1; i > 0; i--) {
@@ -34226,6 +34290,7 @@ export function shootoutBenchOverflow(id: number): boolean {
 export function shootoutSkaterHidden(id: number): boolean {
   const so = world.shootout;
   if (!so) return false;
+  if (useGame.getState().clockMode !== "shootout") return false;
   const s = world.skaters[id];
   if (!s || s.kind === "goalie") return false;
   // Before the bench-seat test. A stale live shooterId must not hide this frame's shooter.

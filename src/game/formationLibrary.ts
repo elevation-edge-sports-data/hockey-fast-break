@@ -3,6 +3,7 @@ import { lerpAngle } from "./iceMark";
 import { prepareCrossfadeRestore, restoreCrossfade, type PoseCrossfade } from "./poseOverrides";
 import { GOAL_LINE_X, RINK_L } from "./rink";
 import {
+  clearLiveShootoutForReplay,
   setMountedFormationPoses,
   restoreReplayMesh,
   strideFromTravel,
@@ -12,6 +13,7 @@ import {
   type GoalieZKind,
   type ReplayCamBasis,
   type ReplayCamSample,
+  type DrillCard,
   type Skater,
   type SkaterKind,
 } from "./sim";
@@ -77,6 +79,10 @@ export type FormationFrame = {
   seed?: number;
   /** world.time when the frame was recorded. Older files omit it. */
   simTime?: number;
+  /** Drill ghosts still in flight. Absent on older downloads. */
+  ghosts?: { x: number; z: number; y: number; vx: number; vz: number; vy: number; age: number; strike: boolean }[];
+  /** Target board at this frame. Absent on older downloads. */
+  targets?: { drillGone: boolean[]; drillCards: { x: number; y: number; z: number; vx: number; vy: number; vz: number; age: number }[] };
   original: FormationSide;
   adjusted: FormationSide;
 };
@@ -501,6 +507,95 @@ function optionalCam(v: unknown): ReplayCamSample | undefined {
   };
 }
 
+/** A missing or bad ghost list is dropped. It does not reject the frame. */
+function optionalGhosts(v: unknown): FormationFrame["ghosts"] {
+  if (v == null) return undefined;
+  if (!Array.isArray(v)) return undefined;
+  const ghosts: NonNullable<FormationFrame["ghosts"]> = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") return undefined;
+    const g = item as Record<string, unknown>;
+    const x = num(g.x);
+    const z = num(g.z);
+    const y = num(g.y);
+    const vx = num(g.vx);
+    const vz = num(g.vz);
+    const vy = num(g.vy);
+    const age = num(g.age);
+    if (
+      x === null ||
+      z === null ||
+      y === null ||
+      vx === null ||
+      vz === null ||
+      vy === null ||
+      age === null ||
+      typeof g.strike !== "boolean"
+    ) {
+      return undefined;
+    }
+    ghosts.push({ x, z, y, vx, vz, vy, age, strike: g.strike });
+  }
+  return ghosts;
+}
+
+/** A missing or bad target board is dropped. It does not reject the frame. */
+function optionalTargets(v: unknown): FormationFrame["targets"] {
+  if (v == null) return undefined;
+  if (typeof v !== "object") return undefined;
+  const t = v as Record<string, unknown>;
+  if (!Array.isArray(t.drillGone) || !Array.isArray(t.drillCards)) return undefined;
+  const drillGone: boolean[] = [];
+  for (const flag of t.drillGone) {
+    if (typeof flag !== "boolean") return undefined;
+    drillGone.push(flag);
+  }
+  const drillCards: NonNullable<FormationFrame["targets"]>["drillCards"] = [];
+  for (const item of t.drillCards) {
+    if (!item || typeof item !== "object") return undefined;
+    const c = item as Record<string, unknown>;
+    const x = num(c.x);
+    const y = num(c.y);
+    const z = num(c.z);
+    const vx = num(c.vx);
+    const vy = num(c.vy);
+    const vz = num(c.vz);
+    const age = num(c.age);
+    if (
+      x === null ||
+      y === null ||
+      z === null ||
+      vx === null ||
+      vy === null ||
+      vz === null ||
+      age === null
+    ) {
+      return undefined;
+    }
+    const card = {
+      x,
+      y,
+      z,
+      vx,
+      vy,
+      vz,
+      age,
+      rx: num(c.rx) ?? 0,
+      ry: num(c.ry) ?? 0,
+      rz: num(c.rz) ?? 0,
+      sx: num(c.sx) ?? 0,
+      sy: num(c.sy) ?? 0,
+      sz: num(c.sz) ?? 0,
+      w: num(c.w) ?? 1,
+      h: num(c.h) ?? 1,
+      pts: num(c.pts) ?? 0,
+      flutter: num(c.flutter) ?? 0,
+    };
+    drillCards.push(card);
+  }
+  return { drillGone, drillCards };
+}
+
 function asFrame(v: unknown): FormationFrame | null {
   if (!v || typeof v !== "object") return null;
   const f = v as Record<string, unknown>;
@@ -516,6 +611,8 @@ function asFrame(v: unknown): FormationFrame | null {
   const camBasis = optionalCamBasis(f.camBasis);
   const seed = optionalSeed(f.seed);
   const simTime = optionalNum(f.simTime);
+  const ghosts = optionalGhosts(f.ghosts);
+  const targets = optionalTargets(f.targets);
   return {
     frame,
     time,
@@ -526,6 +623,8 @@ function asFrame(v: unknown): FormationFrame | null {
     ...(camBasis ? { camBasis } : {}),
     ...(seed !== undefined ? { seed } : {}),
     ...(simTime !== undefined ? { simTime } : {}),
+    ...(ghosts ? { ghosts } : {}),
+    ...(targets ? { targets } : {}),
     original,
     adjusted,
   };
@@ -946,6 +1045,7 @@ export function formationSkaters(players: FormationPlayer[]): Skater[] {
  * Restores the skaters, puck, and replay flags that were current when it mounted.
  */
 export function mountFormation(side: FormationSide): () => void {
+  clearLiveShootoutForReplay();
   const prevSkaters = world.skaters;
   const puck = { ...world.puck };
   const replay = world.replay;
@@ -1222,6 +1322,10 @@ export type ReplaySample = {
   controlledId?: number;
   /** world.time of the frame under the playhead. Older files omit it. */
   simTime?: number;
+  /** Drill ghosts from the frame under the playhead. Older files omit them. */
+  ghosts?: FormationFrame["ghosts"];
+  /** Target board from the frame under the playhead. Older files omit it. */
+  targets?: FormationFrame["targets"];
 };
 
 /** Linear positions between two adjusted frames. `cursor` is a frame index, and it may sit between frames. */
@@ -1268,21 +1372,39 @@ export function sampleReplay(frames: readonly FormationFrame[], cursor: number):
   const puckVx = heldVelocity(ap.vx, bp.vx, t);
   const puckVy = heldVelocity(ap.vy, bp.vy, t);
   const puckVz = heldVelocity(ap.vz, bp.vz, t);
+  let puckX = lerpNum(ap.x, bp.x, t);
+  let puckZ = lerpNum(ap.z, bp.z, t);
+  let puckY = lerpNum(ap.y, bp.y, t);
+  let puckOwner = ap.owner;
+  let puckMesh = ap.mesh;
+  const jump = Math.abs(ap.x - bp.x) > 3 || (ap.owner === null) !== (bp.owner === null);
+  if (jump) {
+    const src = t > 0 ? bp : ap;
+    puckX = src.x;
+    puckZ = src.z;
+    puckY = src.y;
+    puckOwner = src.owner;
+    puckMesh = src.mesh;
+  }
+  const ghosts = t > 0.5 ? b.ghosts : a.ghosts;
+  const targets = t > 0.5 ? b.targets : a.targets;
   return {
     players,
     puck: {
-      x: lerpNum(ap.x, bp.x, t),
-      z: lerpNum(ap.z, bp.z, t),
-      y: lerpNum(ap.y, bp.y, t),
-      owner: ap.owner,
+      x: puckX,
+      z: puckZ,
+      y: puckY,
+      owner: puckOwner,
       ...(puckVx !== undefined ? { vx: puckVx } : {}),
       ...(puckVy !== undefined ? { vy: puckVy } : {}),
       ...(puckVz !== undefined ? { vz: puckVz } : {}),
-      ...(ap.mesh ? { mesh: { ...ap.mesh } } : {}),
+      ...(puckMesh ? { mesh: { ...puckMesh } } : {}),
     },
     ...(a.userId !== undefined ? { userId: a.userId } : {}),
     ...(a.controlledId !== undefined ? { controlledId: a.controlledId } : {}),
     ...(a.simTime !== undefined ? { simTime: a.simTime } : {}),
+    ...(ghosts !== undefined ? { ghosts } : {}),
+    ...(targets !== undefined ? { targets } : {}),
   };
 }
 
@@ -1314,11 +1436,31 @@ export function controlledSkaterIndex(
   return -1;
 }
 
+function restoreReplayDrill(ghosts: FormationFrame["ghosts"], targets: FormationFrame["targets"]): void {
+  world.drillGhosts = (ghosts ?? []).map((g) => ({
+    x: g.x,
+    z: g.z,
+    y: g.y,
+    vx: g.vx,
+    vz: g.vz,
+    vy: g.vy,
+    owner: null,
+    age: g.age,
+    strike: g.strike,
+  }));
+  if (targets) {
+    world.drillGone = targets.drillGone.slice();
+    world.drillCards = targets.drillCards.map((c) => ({ ...c })) as DrillCard[];
+  }
+}
+
 /** Move the mounted roster. A recorded side, kind, or number replaces the mounted one. */
 export function applyReplayPose(
   players: readonly FormationPlayer[],
   puck: FormationSide["puck"],
   recordedAt?: number,
+  ghosts?: FormationFrame["ghosts"],
+  targets?: FormationFrame["targets"],
 ): void {
   for (const player of players) {
     const skater = world.skaters.find((s) => s.id === player.id);
@@ -1342,6 +1484,7 @@ export function applyReplayPose(
   world.puck.vy = 0;
   world.puck.owner = puck.owner;
   restoreReplayMesh(puck.mesh ?? null, recordedAt);
+  restoreReplayDrill(ghosts, targets);
   setMountedFormationPoses(players);
   prepareCrossfadeRestore();
   for (const player of players) {

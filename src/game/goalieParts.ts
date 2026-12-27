@@ -128,8 +128,8 @@ export function goaliePartShapeHits(
 
 /**
  * True when the segment from A to B meets any posed prism.
- * Samples step at most 0.08 m (at least one step). That size is chosen so a
- * 24 m/s puck cannot tunnel through typical pad or torso thickness at 60 Hz.
+ * Samples step at most 0.04 m (at least one step). 0.04 m prevents tunneling
+ * for pucks up to 50 m/s at 60 Hz through typical pad/torso thicknesses.
  */
 export function goaliePartShapeSweep(
   shapes: readonly GoaliePartShape[],
@@ -144,7 +144,7 @@ export function goaliePartShapeSweep(
   const dy = by - ay;
   const dz = bz - az;
   const length = Math.hypot(dx, dy, dz);
-  const steps = Math.max(1, Math.ceil(length / 0.08));
+  const steps = Math.max(1, Math.ceil(length / 0.04));
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     if (goaliePartShapeHits(shapes, ax + dx * t, ay + dy * t, az + dz * t)) return true;

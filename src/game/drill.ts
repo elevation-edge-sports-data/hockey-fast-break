@@ -775,6 +775,20 @@ export function stepDrillGhosts(dt: number): void {
     const shotZ = g.z;
     bouncePuckCage(g, prevX, prevZ, prevY);
     containPuckBoards(g);
+    const mouth = GOAL_LINE_X;
+    if ((prevX < mouth && g.x >= mouth) || (g.x >= mouth && g.vx > 0)) {
+      g.x = mouth + 0.04;
+      g.vx = 0;
+      g.vz = 0;
+      g.vy = 0;
+    }
+    const awayMouth = -GOAL_LINE_X;
+    if ((prevX > awayMouth && g.x <= awayMouth) || (g.x <= awayMouth && g.vx < 0)) {
+      g.x = awayMouth - 0.04;
+      g.vx = 0;
+      g.vz = 0;
+      g.vy = 0;
+    }
     if (g.strike) {
       const strike = strikeDrillMouth(prevX, prevY, prevZ, g.x, g.y, g.z, shotX, shotY, shotZ, g);
       if (strike.crossed || strike.hit || g.age >= 2.5) g.strike = false;
@@ -1021,7 +1035,23 @@ function strikeDrillMouth(
   puck?: Puck,
 ): { crossed: boolean; hit: boolean; onNet: boolean } {
   const grid = targetBoard(useGame.getState().drillTargets);
-  const board = strikeTargetBoard(
+  // Prefer the free-flight end (pre-cage). Net mesh / cage resolution often
+  // seats a shot just short of the goal line, so the post-bounce position
+  // never crosses the mouth plane even when the shot clearly hits a target.
+  const free = strikeTargetBoard(
+    1,
+    prevX,
+    prevY,
+    prevZ,
+    shotX,
+    shotY,
+    shotZ,
+    grid.cols,
+    grid.rows,
+    grid.list,
+    world.drillGone,
+  );
+  const resolved = strikeTargetBoard(
     1,
     prevX,
     prevY,
@@ -1034,16 +1064,20 @@ function strikeDrillMouth(
     grid.list,
     world.drillGone,
   );
+  const board = free.fresh || free.crossed ? free : resolved;
   let i = board.fresh ? board.index : -1;
   if (board.index < 0) {
     const corner = drill16EnteredCorner(prevX, prevY, prevZ, shotX, shotY, shotZ);
     if (corner >= 0 && !world.drillGone[corner]) i = corner;
   }
   let onNet = i >= 0;
-  if (!onNet && board.crossed && x !== prevX) {
-    const t = (GOAL_LINE_X - prevX) / (x - prevX || 1);
-    const hy = prevY + (y - prevY) * t;
-    const hz = prevZ + (z - prevZ) * t;
+  const endX = board === free ? shotX : x;
+  const endY = board === free ? shotY : y;
+  const endZ = board === free ? shotZ : z;
+  if (!onNet && board.crossed && endX !== prevX) {
+    const t = (GOAL_LINE_X - prevX) / (endX - prevX || 1);
+    const hy = prevY + (endY - prevY) * t;
+    const hz = prevZ + (endZ - prevZ) * t;
     onNet = hy >= 0 && hy <= GOAL_H && Math.abs(hz) <= GOAL_W / 2;
   }
   if (i >= 0) {
