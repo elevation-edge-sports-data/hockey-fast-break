@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { privateLogoRel } from "./src/game/zipLogos.ts";
 import { UNIFORMS } from "./src/game/uniforms.ts";
 // @ts-expect-error JS helper alongside the TS vite config
@@ -28,6 +28,48 @@ const SAVE_LIMITS: Record<string, number> = {
   "/api/formations": 1_000_000,
   "/api/replays": 32_000_000,
 };
+
+/** TEMP. Dev-only sink for the upright goalie shape dump in sim.ts. */
+function goalieShapesDumpPlugin(): Plugin {
+  return {
+    name: "hfb-goalie-shapes-dump",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathOnly = (req.url ?? "").split("?", 1)[0] ?? "";
+        if (pathOnly !== "/api/goalie-shapes-dump" || req.method !== "POST") {
+          next();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let tooBig = false;
+        req.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+          if (chunks.reduce((n, part) => n + part.length, 0) > 2_000_000) tooBig = true;
+        });
+        req.on("end", () => {
+          if (tooBig) {
+            res.statusCode = 413;
+            res.end("too large");
+            return;
+          }
+          try {
+            const text = Buffer.concat(chunks).toString("utf8");
+            JSON.parse(text);
+            const dir = join(server.config.root, "artifacts");
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(join(dir, "goalie-shapes-dump.json"), text.endsWith("\n") ? text : `${text}\n`);
+            res.statusCode = 204;
+            res.end();
+          } catch {
+            res.statusCode = 400;
+            res.end("bad dump");
+          }
+        });
+      });
+    },
+  };
+}
 
 function formationsSavePlugin(): Plugin {
   return {
@@ -210,6 +252,7 @@ export default defineConfig(({ command, isPreview }) => ({
   plugins: [
     privateLogosPlugin(),
     versionArchivePlugin(),
+    goalieShapesDumpPlugin(),
     formationsSavePlugin(),
     poseOverridesDataPlugin(),
     poseOverridesPlugin(),

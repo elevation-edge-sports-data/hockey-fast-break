@@ -22,6 +22,7 @@ import {
   shotFollowTime,
   ironDefensePose,
   goalieReleaseRead,
+  setGoalieCreaseStanceGuard,
   setGoaliePoseLockHook,
   setReplayPoseSample,
   shotMeetSample,
@@ -183,6 +184,15 @@ function rememberCreaseStance(id: number, pose: string): string {
   goalieCreaseStance.set(id, pose);
   return pose;
 }
+
+/** Snapshot taken when a debug read starts. The returned function puts the map back. */
+setGoalieCreaseStanceGuard(() => {
+  const saved = [...goalieCreaseStance.entries()];
+  return () => {
+    goalieCreaseStance.clear();
+    for (const [id, pose] of saved) goalieCreaseStance.set(id, pose);
+  };
+});
 
 /**
  * Height stays with the iron or top-corner request. The release side is

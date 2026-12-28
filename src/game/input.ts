@@ -139,6 +139,13 @@ export function setInjectedKeys(codes: string[]): void {
   for (const c of codes) injected.add(c);
 }
 
+let injectedActions: Actions | null = null;
+
+/** One frame of recorded controls. Null returns to the keyboard and the pad. */
+export function setInjectedActions(actions: Actions | null): void {
+  injectedActions = actions;
+}
+
 let injectedAimX = 0;
 let injectedAimY = 0;
 
@@ -427,6 +434,7 @@ export function gamepadFaceDown(face: "a" | "y"): boolean {
 // bEdge is gamepad B, or Space on the keyboard. It already cancels a shot windup.
 // A charged pass had no cancel: A up always launched it. B during that hold now drops it.
 export function readActions(): Actions {
+  if (injectedActions !== null) return injectedActions;
   const k = activeKeys();
   let mx = 0;
   let my = 0;

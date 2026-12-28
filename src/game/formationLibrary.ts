@@ -1,11 +1,15 @@
-import type { Actions } from "./input";
+import { setInjectedActions, setInjectedKeys, type Actions } from "./input";
 import { lerpAngle } from "./iceMark";
 import { prepareCrossfadeRestore, restoreCrossfade, type PoseCrossfade } from "./poseOverrides";
 import { GOAL_LINE_X, RINK_L } from "./rink";
 import {
   clearLiveShootoutForReplay,
+  clearSimSeed,
   setMountedFormationPoses,
   restoreReplayMesh,
+  resetWorld,
+  setSimSeed,
+  stepSim,
   strideFromTravel,
   world,
   type GoalieDecisionSnap,
@@ -1491,4 +1495,156 @@ export function applyReplayPose(
     if (player.crossfade === undefined) continue;
     restoreCrossfade(player.id, player.crossfade, player.crossfadeAt ?? recordedAt);
   }
+}
+
+export type ResimOptions = {
+  /** Side restored and compared. Adjusted when omitted. */
+  view?: "original" | "adjusted";
+  /** Steps to run. Defaults to frames.length - 1. */
+  maxFrames?: number;
+  /** Meters. A larger position error is divergence. Defaults to 0.35. */
+  positionTol?: number;
+  /** When set, speed error uses the same tolerance. Defaults to false. */
+  checkVelocity?: boolean;
+  /** Replay recorded actions. Defaults to true. */
+  replayActions?: boolean;
+  onFrame?: (info: ResimFrameInfo) => void;
+};
+
+export type ResimFrameInfo = {
+  frameIndex: number;
+  recorded: FormationFrame;
+  maxDelta: number;
+  puckDelta: number;
+  diverged: boolean;
+};
+
+export type ResimResult = {
+  framesStepped: number;
+  firstDivergence?: { frameIndex: number; maxDelta: number; puckDelta: number };
+  maxDeltaSeen: number;
+  hadActions: boolean;
+  hadSeed: boolean;
+  diverged: boolean;
+};
+
+function zeroResim(): ResimResult {
+  return {
+    framesStepped: 0,
+    maxDeltaSeen: 0,
+    hadActions: false,
+    hadSeed: false,
+    diverged: false,
+  };
+}
+
+/** Puck position error, including height. */
+function puckPositionDelta(puck: FormationSide["puck"]): number {
+  return Math.hypot(world.puck.x - puck.x, world.puck.y - puck.y, world.puck.z - puck.z);
+}
+
+function maxPositionDelta(side: FormationSide): number {
+  let max = puckPositionDelta(side.puck);
+  for (const player of side.players) {
+    const skater = world.skaters.find((s) => s.id === player.id);
+    const delta = skater
+      ? Math.hypot(skater.x - player.x, skater.z - player.z)
+      : Number.POSITIVE_INFINITY;
+    if (delta > max) max = delta;
+  }
+  return max;
+}
+
+/** Horizontal skater speed, and the puck's full velocity. Omitted components are zero. */
+function maxSpeedDelta(side: FormationSide): number {
+  let max = Math.hypot(
+    world.puck.vx - (side.puck.vx ?? 0),
+    world.puck.vy - (side.puck.vy ?? 0),
+    world.puck.vz - (side.puck.vz ?? 0),
+  );
+  for (const player of side.players) {
+    const skater = world.skaters.find((s) => s.id === player.id);
+    if (!skater) continue;
+    const delta = Math.hypot(skater.vx - (player.vx ?? 0), skater.vz - (player.vz ?? 0));
+    if (delta > max) max = delta;
+  }
+  return max;
+}
+
+/**
+ * Restore the first frame and step the sim, replaying that frame's recorded actions.
+ * The first later frame whose error leaves positionTol is the divergence.
+ */
+export function resimulateClip(
+  frames: readonly FormationFrame[],
+  options?: ResimOptions,
+): ResimResult {
+  if (frames.length < 2) return zeroResim();
+
+  const view = options?.view ?? "adjusted";
+  const positionTol = options?.positionTol ?? 0.35;
+  const checkVelocity = options?.checkVelocity ?? false;
+  const replayActions = options?.replayActions ?? true;
+  const cap = frames.length - 1;
+  const requested = options?.maxFrames;
+  const limit =
+    requested === undefined || !Number.isFinite(requested)
+      ? cap
+      : Math.min(cap, Math.max(0, Math.floor(requested)));
+  const seed = frames[0].seed;
+  const hadSeed = seed !== undefined;
+  const hadActions = frames.some((frame) => frame.actions != null);
+  let framesStepped = 0;
+  let maxDeltaSeen = 0;
+  let firstDivergence: ResimResult["firstDivergence"];
+
+  setInjectedKeys([]);
+  setInjectedActions(null);
+  try {
+    if (seed !== undefined) setSimSeed(seed);
+    else clearSimSeed();
+    resetWorld();
+    const first = formationSideOf(frames[0], view);
+    applyReplayPose(first.players, first.puck, frames[0].simTime);
+    if (frames[0].userId !== undefined) world.userId = frames[0].userId;
+
+    for (let i = 0; i < limit; i++) {
+      const previous = frames[i];
+      const next = frames[i + 1];
+      if (!previous || !next) break;
+      if (replayActions && previous.actions) setInjectedActions(previous.actions);
+      else setInjectedActions(null);
+      stepSim(1 / 60);
+      framesStepped += 1;
+      const side = formationSideOf(next, view);
+      let maxDelta = maxPositionDelta(side);
+      if (checkVelocity) maxDelta = Math.max(maxDelta, maxSpeedDelta(side));
+      const puckDelta = puckPositionDelta(side.puck);
+      if (maxDelta > maxDeltaSeen) maxDeltaSeen = maxDelta;
+      const diverged = maxDelta > positionTol;
+      if (diverged && !firstDivergence) {
+        firstDivergence = { frameIndex: i + 1, maxDelta, puckDelta };
+      }
+      options?.onFrame?.({
+        frameIndex: i + 1,
+        recorded: next,
+        maxDelta,
+        puckDelta,
+        diverged,
+      });
+    }
+  } finally {
+    setInjectedKeys([]);
+    setInjectedActions(null);
+    clearSimSeed();
+  }
+
+  return {
+    framesStepped,
+    ...(firstDivergence ? { firstDivergence } : {}),
+    maxDeltaSeen,
+    hadActions,
+    hadSeed,
+    diverged: firstDivergence !== undefined,
+  };
 }
