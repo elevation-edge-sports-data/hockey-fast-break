@@ -1424,8 +1424,15 @@ export function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: 
     const prevAlong = (prevX - mouth) * side;
     const inFoot = along > -0.1 && along < iceDepth + 0.14 && Math.abs(puck.z) < hw + 0.12;
     let shellSealed = false;
+    // Past the goal line and outside the mouth. The open mouth is the only way in.
+    const prevDepth = cageDepthAt(prevZ, Math.min(Math.max(prevY, 0), GOAL_H));
+    const startedOutside =
+      prevAlong > 0.04 &&
+      (Math.abs(prevZ) >= hw || prevAlong > Math.max(0.05, prevDepth) - 0.02);
+    if (startedOutside && sealCageShell(puck, side, prevX, prevY, prevZ, soft)) shellSealed = true;
 
     for (const zPost of [hw, -hw]) {
+      if (shellSealed) break;
       const prevDist = Math.hypot(prevX - mouth, prevZ - zPost);
       const shotHere = !world.whistle && shotAtThisNet(side);
       const swept = shotHere ? segmentCircle(prevX, prevZ, puck.x, puck.z, mouth, zPost, pr) : null;
@@ -1436,6 +1443,13 @@ export function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: 
       const endpoint = dist < pr && dist > 1e-6 && puck.y < GOAL_H + 0.08;
       const sweptHit = !!swept && yHit <= GOAL_H + 0.08 && yHit >= -0.02;
       if (!endpoint && !sweptHit) continue;
+      // A pass can finish inside this fat cylinder after crossing the goal line
+      // outside the post. Skinning that exit and returning skips the shell.
+      if (!sweptHit && prevAlong <= 0 && along > 0 && puck.x !== prevX) {
+        const tMouth = (mouth - prevX) / (puck.x - prevX);
+        const hz = prevZ + (puck.z - prevZ) * tMouth;
+        if (tMouth >= 0 && tMouth <= 1 && Math.abs(hz) > hw) continue;
+      }
       noteExportBounce(zPost >= 0 ? "post+" : "post-", mouth, zPost);
       if (goalieBankLiveSlot.current) {
         const into = world.goalieShot === "score";
@@ -1502,7 +1516,7 @@ export function bouncePuckCage(puck: Puck, prevX: number, prevZ: number, prevY: 
     if (baseStrike) {
       reboundCageBase(puck, side, baseStrike);
       shellSealed = true;
-    } else if (sealCageShell(puck, side, prevX, prevY, prevZ, soft)) shellSealed = true;
+    } else if (!startedOutside && sealCageShell(puck, side, prevX, prevY, prevZ, soft)) shellSealed = true;
 
     for (const zWall of [hw, -hw] as const) {
       if (shellSealed) break;
@@ -1938,7 +1952,7 @@ export function stepPuck(dt: number): void {
   bouncePuckCage(puck, prevX, prevZ, prevY);
   containPuckBoards(puck);
   holdMeshRest();
-  dropInsideNet(puck, dt);
+  dropInsideNet(puck, dt, prevX);
   maybeCreaseDeflect(puck);
   settleBoardPass();
   if (boardRideSlot.current?.phase === "glide" && !boardRideSlot.current.glass) placeOnWall(boardRideSlot.current.dir, boardRideSlot.current.speed);

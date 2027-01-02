@@ -11291,13 +11291,22 @@ function atCrossbarOrAbove(y: number): boolean {
  * Already in the net. Gravity stays on the step that called this.
  * Horizontal speed bleeds off lightly. The ice (the cage floor) stops it.
  */
-function dropInsideNet(puck: Puck, dt: number): void {
+function dropInsideNet(puck: Puck, dt: number, prevX = puck.x): void {
   if (puck.owner !== null) return;
   if (!puckFullyInNet(puck.x, puck.y, puck.z)) return;
   if (puck.y <= PUCK_Y) {
     puck.y = PUCK_Y;
-    puck.vx = 0;
     puck.vy = 0;
+    let throughMouth = world.whistle === "goal";
+    if (!throughMouth) {
+      for (const side of [1, -1] as const) {
+        if (!inCageVolume(puck.x, puck.z, puck.y, side)) continue;
+        const mouth = side * GOAL_LINE_X;
+        if (side > 0 ? prevX < mouth : prevX > mouth) throughMouth = true;
+      }
+    }
+    if (!throughMouth) return;
+    puck.vx = 0;
     puck.vz = 0;
     return;
   }
@@ -11404,10 +11413,7 @@ function ejectFromCage(puck: Puck, prevX: number): void {
     ) {
       continue;
     }
-    const prevAlong = (prevX - mouth) * side;
     const depth = Math.max(0.12, cageDepthAt(puck.z, puck.y));
-    // Already in the net. Do not throw it out through the twine.
-    if (prevAlong > 0.02 && prevAlong < depth + 0.05) continue;
     const back = mouth + side * depth;
     puck.x = back + side * 0.14;
     puck.vx = side * Math.abs(puck.vx) * 0.45;
@@ -11908,6 +11914,11 @@ function sealLowBehind(
   const a1 = (x - mouth) * side;
   const strike = cageBaseStrike(a0, prevZ, a1, z);
   if (strike) {
+    // A fast lateral cut is the side mesh, not the straight rear pipe.
+    if (Math.abs(z - prevZ) > Math.abs(a1 - a0)) {
+      holdOffShell(puck, side, false, x, y, z, soft, false);
+      return;
+    }
     reboundCageBase(puck, side, strike);
     return;
   }
@@ -11944,7 +11955,9 @@ function sealCageShell(
   const mouth = side * GOAL_LINE_X;
   let prev = cageZone(side, prevX, prevY, prevZ);
   let originBehind =
-    prev === "behind" || (prevY <= GOAL_H + 0.04 && alongPastLimit(side, prevX, prevY, prevZ));
+    prev === "behind" ||
+    prev === "wide" ||
+    (prevY <= GOAL_H + 0.04 && alongPastLimit(side, prevX, prevY, prevZ));
   let px = prevX;
   let py = prevY;
   let pz = prevZ;
@@ -12002,6 +12015,26 @@ function sealCageShell(
         if (face > 0.05 && bAlong > face + 0.08) bx = mouth + side * (face + 0.1);
         holdOffShell(puck, side, false, bx, by, bz, soft, false);
         return true;
+      }
+    }
+    // High |vz| can step wide/behind → front without an "in" sample.
+    // A chord that crosses a post while still inside the shell is the side mesh.
+    // along <= 0.035 is the open mouth and stays free.
+    if ((prev === "wide" || prev === "behind") && next === "front" && py <= GOAL_H + 0.04 && pz !== z) {
+      const postHw = GOAL_W / 2;
+      const postZ = Math.sign(Math.abs(pz) >= postHw ? pz : z || 1) * postHw;
+      if ((pz - postZ) * (z - postZ) <= 0) {
+        const tz = (postZ - pz) / (z - pz);
+        const xAt = px + (x - px) * tz;
+        const yAt = py + (y - py) * tz;
+        const alongAt = (xAt - mouth) * side;
+        const limit = shellAlongLimit(Math.sign(postZ) * (postHw - 0.001), yAt);
+        if (alongAt > 0.035 && limit > 0.03 && alongAt < limit) {
+          if (yAt <= BASE_IRON_Y || py <= BASE_IRON_Y)
+            sealLowBehind(puck, side, prevX, prevZ, xAt, yAt, postZ, soft);
+          else holdOffShell(puck, side, false, xAt, yAt, postZ, soft, false);
+          return true;
+        }
       }
     }
     if (next === "front" || next === "over") originBehind = false;
@@ -15792,7 +15825,7 @@ function stepWhistlePuck(dt: number): void {
   containPuckBoards(puck);
   ejectFromCage(puck, prevX);
   holdMeshRest();
-  dropInsideNet(puck, dt);
+  dropInsideNet(puck, dt, prevX);
   if (puck.y > 1.2) return;
   const since = world.time - world.lastShoot;
   if (puck.y < 0.38 && Math.abs(puck.vy) < 0.45 && world.time >= stickLooseUntil) {
@@ -20621,7 +20654,7 @@ function stepGoalPuck(dt: number): void {
   bouncePuckCage(puck, prevX, prevZ, prevY);
   containPuckBoards(puck);
   holdMeshRest();
-  dropInsideNet(puck, dt);
+  dropInsideNet(puck, dt, prevX);
   // Shootout goals: once the puck is past the line, keep it inside the posts and depth.
   // Regular games already contain via the longer celebrate path.
   if (world.whistle === "goal" && shootoutLive()) {

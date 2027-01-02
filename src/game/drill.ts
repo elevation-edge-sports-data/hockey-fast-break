@@ -1017,7 +1017,13 @@ function strikeTargetBoard(
   const hy = prevY + (y - prevY) * t;
   const hz = prevZ + (z - prevZ) * t;
   let index = gridCellIndex(hy, hz, cols, rows, targets);
-  if (index < 0) index = gridCellIndex(y, z, cols, rows, targets);
+  if (index < 0) {
+    const planeOutside = hy < 0 || hy > GOAL_H || Math.abs(hz) > GOAL_W / 2;
+    const endOnIce = (x - mouth) * side <= 0;
+    // The plane sample missed the board. An end already inside the cage is the
+    // exterior tunnel, not a mouth entry. A center still on the ice side can strike.
+    if (!planeOutside || endOnIce) index = gridCellIndex(y, z, cols, rows, targets);
+  }
   const fresh = index >= 0 && !gone[index];
   return { crossed: true, index, fresh };
 }
